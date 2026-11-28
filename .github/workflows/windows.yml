@@ -13,15 +13,19 @@ jobs:
     permissions:
       contents: write
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
         with:
           node-version: 22
           cache: npm
       - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: ./src-tauri -> target
+      - name: Check Rust formatting
+        run: cargo fmt --manifest-path src-tauri/Cargo.toml -- --check
       - run: npm ci
       - name: Download and verify sing-box
         shell: pwsh
@@ -80,7 +84,7 @@ jobs:
           Copy-Item (Join-Path $env:RUNNER_TEMP 'geodata/Country.mmdb') build-resources/Country.mmdb
           Copy-Item (Join-Path $env:RUNNER_TEMP 'geodata/geoip.metadb') build-resources/geoip.metadb
       - name: Test Windows data protection
-        run: cargo test --manifest-path src-tauri/Cargo.toml
+        run: cargo test --manifest-path src-tauri/Cargo.toml --locked
       - run: npm run tauri -- build --bundles nsis
       - name: Package proxy cores
         shell: pwsh
@@ -105,18 +109,18 @@ jobs:
           $env:RELAYDESK_INSTALLED_SMOKE_APP = Join-Path $install 'relaydesk.exe'
           npm test -- src/mihomo-integration.test.ts
           if ($LASTEXITCODE -ne 0) { throw 'Installed Mihomo profile test failed' }
-          cargo test --manifest-path src-tauri/Cargo.toml network::mihomo_tun_test::installed_mihomo_profile_captures_tcp_udp_and_dns_then_releases_the_tun -- --exact --nocapture
+          cargo test --manifest-path src-tauri/Cargo.toml --locked network::mihomo_tun_test::installed_mihomo_profile_captures_tcp_udp_and_dns_then_releases_the_tun -- --exact --nocapture
           if ($LASTEXITCODE -ne 0) { throw 'Installed Mihomo TUN bridge test failed' }
-          cargo test --manifest-path src-tauri/Cargo.toml network::mihomo_tun_test::installed_node_tun_keeps_the_selected_node_and_mode_and_can_cancel_recovery -- --exact --nocapture
+          cargo test --manifest-path src-tauri/Cargo.toml --locked network::mihomo_tun_test::installed_node_tun_keeps_the_selected_node_and_mode_and_can_cancel_recovery -- --exact --nocapture
           if ($LASTEXITCODE -ne 0) { throw 'Installed TUN recovery test failed' }
           npm test -- src/wireguard-integration.test.ts
           if ($LASTEXITCODE -ne 0) { throw 'Installed WireGuard TUN test failed' }
-          cargo test --manifest-path src-tauri/Cargo.toml supervisor::tests::installed_worker_recovers_and_explicit_stop_cancels_it -- --exact --nocapture
+          cargo test --manifest-path src-tauri/Cargo.toml --locked supervisor::tests::installed_worker_recovers_and_explicit_stop_cancels_it -- --exact --nocapture
           if ($LASTEXITCODE -ne 0) { throw 'Installed worker recovery test failed' }
-          cargo test --manifest-path src-tauri/Cargo.toml supervisor::tests::installed_worker_switches_failed_node_and_keeps_the_same_session -- --exact --nocapture
+          cargo test --manifest-path src-tauri/Cargo.toml --locked supervisor::tests::installed_worker_switches_failed_node_and_keeps_the_same_session -- --exact --nocapture
           if ($LASTEXITCODE -ne 0) { throw 'Installed worker node failover test failed' }
           $env:RELAYDESK_WINDOWS_PROXY_SMOKE = '1'
-          cargo test --manifest-path src-tauri/Cargo.toml system_proxy::tests::windows_restores_pac_and_keeps_user_changes_to_auto_detection -- --exact --nocapture
+          cargo test --manifest-path src-tauri/Cargo.toml --locked system_proxy::tests::windows_restores_pac_and_keeps_user_changes_to_auto_detection -- --exact --nocapture
           if ($LASTEXITCODE -ne 0) { throw 'Windows system proxy preservation test failed' }
           $upgrade = Start-Process -FilePath (Resolve-Path relaydesk-windows-x64-setup.exe) -ArgumentList '/S', "/D=$install" -Wait -PassThru
           if ($upgrade.ExitCode -ne 0) { throw "In-place reinstall failed: $($upgrade.ExitCode)" }
@@ -124,7 +128,7 @@ jobs:
           if (-not $uninstaller) { throw "Missing uninstaller" }
           $remove = Start-Process -FilePath $uninstaller.FullName -ArgumentList '/S' -Wait -PassThru
           if ($remove.ExitCode -ne 0) { throw "Uninstall failed: $($remove.ExitCode)" }
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: relaydesk-windows-x64
           path: |

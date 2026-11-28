@@ -110,11 +110,7 @@ impl Health {
             .filter(|tag| !self.cooldowns.contains_key(tag.as_str()))
             .cloned()
             .collect();
-        let pool: &[String] = if fresh.is_empty() {
-            candidates
-        } else {
-            &fresh
-        };
+        let pool: &[String] = if fresh.is_empty() { candidates } else { &fresh };
         const BATCH: usize = 4;
         let start = self.standby_cursor % pool.len();
         let count = BATCH.min(pool.len());

@@ -69,7 +69,14 @@ pub fn append(source: &str, level: &str, message: &str) {
         let _ = fs::rename(&path, &backup);
     }
     let ts = unix_now();
-    let line = format!("{} [{}] [{}] ({}) {}\n", format_utc_iso(ts), level, source, ts, clean);
+    let line = format!(
+        "{} [{}] [{}] ({}) {}\n",
+        format_utc_iso(ts),
+        level,
+        source,
+        ts,
+        clean
+    );
     if let Ok(mut file) = OpenOptions::new().create(true).append(true).open(&path) {
         let _ = file.write_all(line.as_bytes());
     }

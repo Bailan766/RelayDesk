@@ -152,11 +152,18 @@ impl TunControl {
         self.values().interface_len.store(0, Ordering::Release);
         let mut padded = [0u8; 32];
         padded[..len].copy_from_slice(&bytes[..len]);
-        for (slot, chunk) in self.values().interface_words.iter().zip(padded.chunks_exact(4)) {
+        for (slot, chunk) in self
+            .values()
+            .interface_words
+            .iter()
+            .zip(padded.chunks_exact(4))
+        {
             let word = u32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]);
             slot.store(word, Ordering::Relaxed);
         }
-        self.values().interface_len.store(len as u32, Ordering::Release);
+        self.values()
+            .interface_len
+            .store(len as u32, Ordering::Release);
     }
 
     pub(super) fn interface(&self) -> Option<String> {
@@ -165,7 +172,12 @@ impl TunControl {
             return None;
         }
         let mut buf = [0u8; 32];
-        for (slot, chunk) in self.values().interface_words.iter().zip(buf.chunks_exact_mut(4)) {
+        for (slot, chunk) in self
+            .values()
+            .interface_words
+            .iter()
+            .zip(buf.chunks_exact_mut(4))
+        {
             chunk.copy_from_slice(&slot.load(Ordering::Relaxed).to_le_bytes());
         }
         std::str::from_utf8(&buf[..len]).ok().map(str::to_owned)

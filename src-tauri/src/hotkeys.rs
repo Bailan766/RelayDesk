@@ -74,9 +74,7 @@ pub fn parse_hotkey(spec: &str) -> Result<(u32, u32), String> {
             return Err(format!("不支持的按键：{key}"));
         }
     } else if let Some(rest) = key.strip_prefix('F') {
-        let num: u32 = rest
-            .parse()
-            .map_err(|_| format!("不支持的功能键：{key}"))?;
+        let num: u32 = rest.parse().map_err(|_| format!("不支持的功能键：{key}"))?;
         if !(1..=12).contains(&num) {
             return Err(format!("仅支持 F1-F12：{key}"));
         }

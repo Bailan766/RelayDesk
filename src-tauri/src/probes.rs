@@ -110,7 +110,12 @@ pub async fn check_unlock_service(service: &str, port: u16) -> Result<UnlockResu
         .map_err(|_| "无法初始化解锁测试")?;
     const UA: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
     let started = std::time::Instant::now();
-    let get = |url: &str| client.get(url).header(reqwest::header::USER_AGENT, UA).send();
+    let get = |url: &str| {
+        client
+            .get(url)
+            .header(reqwest::header::USER_AGENT, UA)
+            .send()
+    };
     let cf_region = |body: &str| -> Option<String> {
         body.lines()
             .find_map(|line| line.strip_prefix("loc="))
@@ -385,11 +390,7 @@ pub async fn start_probe_session(
     let mut child = launch(&core, "run", &content).await?;
     let ready = tokio::time::timeout(Duration::from_secs(7), async {
         loop {
-            if child
-                .try_wait()
-                .map_err(|_| "无法检查测速内核")?
-                .is_some()
-            {
+            if child.try_wait().map_err(|_| "无法检查测速内核")?.is_some() {
                 return Err("测速内核启动失败".to_owned());
             }
             let check = controller.clone();
@@ -608,19 +609,15 @@ async fn measure(core: &Path, config: Value, port: u16, probe_url: &str) -> Resu
         .build()
         .map_err(|_| "无法初始化测速")?;
     let started = std::time::Instant::now();
-    let response = client
-        .get(probe_url)
-        .send()
-        .await
-        .map_err(|error| {
-            if error.is_timeout() {
-                "请求超时"
-            } else if error.is_connect() {
-                "建立代理连接或 TLS 握手失败"
-            } else {
-                "代理请求失败"
-            }
-        })?;
+    let response = client.get(probe_url).send().await.map_err(|error| {
+        if error.is_timeout() {
+            "请求超时"
+        } else if error.is_connect() {
+            "建立代理连接或 TLS 握手失败"
+        } else {
+            "代理请求失败"
+        }
+    })?;
     if !response.status().is_success() && response.status() != reqwest::StatusCode::NO_CONTENT {
         return Err("测速服务返回异常".into());
     }

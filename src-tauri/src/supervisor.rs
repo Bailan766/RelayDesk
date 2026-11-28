@@ -219,9 +219,7 @@ impl MihomoCheck {
 
 fn is_usable_mihomo_choice(name: &str) -> bool {
     let trimmed = name.trim();
-    if trimmed.is_empty()
-        || matches!(trimmed, "DIRECT" | "REJECT" | "REJECT-DROP" | "PASS")
-    {
+    if trimmed.is_empty() || matches!(trimmed, "DIRECT" | "REJECT" | "REJECT-DROP" | "PASS") {
         return false;
     }
     const INFO_KEYWORDS: &[&str] = &[
@@ -376,7 +374,10 @@ impl Supervisor {
 
     pub fn active_dns_context(&self) -> Option<(network::Core, String, u16, Controller)> {
         let slot = self.slot.lock().ok()?;
-        let active = slot.active.as_ref().filter(|active| active.session.ready())?;
+        let active = slot
+            .active
+            .as_ref()
+            .filter(|active| active.session.ready())?;
         Some((
             active.plan.settings.core,
             active.plan.mode.clone(),
@@ -427,10 +428,7 @@ impl Supervisor {
             if active.plan.monitors_node() || active.plan.monitors_mihomo() {
                 active.health.next_check = Instant::now() + Duration::from_secs(2);
             }
-            return Some((
-                active.plan.settings.core,
-                active.session.controller.clone(),
-            ));
+            return Some((active.plan.settings.core, active.session.controller.clone()));
         }
         if !active.session.running() {
             active.failures = 0;
@@ -803,7 +801,10 @@ impl Supervisor {
                 .is_some_and(|active| check.is_current(active))
         });
         if current && check.controller.switch(&tag).await.is_ok() {
-            let _ = check.controller.close_connections_for_chain(&check.tag).await;
+            let _ = check
+                .controller
+                .close_connections_for_chain(&check.tag)
+                .await;
             self.update_plan_inner(
                 &check.session,
                 "当前节点失联，已切换到同订阅的可用节点",
@@ -840,8 +841,16 @@ impl Supervisor {
         };
         let primary = groups
             .iter()
-            .find(|g| g.manual && g.name != "GLOBAL" && g.choices.iter().any(|c| is_usable_mihomo_choice(c)))
-            .or_else(|| groups.iter().find(|g| g.manual && g.choices.iter().any(|c| is_usable_mihomo_choice(c))));
+            .find(|g| {
+                g.manual
+                    && g.name != "GLOBAL"
+                    && g.choices.iter().any(|c| is_usable_mihomo_choice(c))
+            })
+            .or_else(|| {
+                groups
+                    .iter()
+                    .find(|g| g.manual && g.choices.iter().any(|c| is_usable_mihomo_choice(c)))
+            });
         let Some(primary) = primary else {
             return;
         };
@@ -849,7 +858,8 @@ impl Supervisor {
         if !is_usable_mihomo_choice(&selected) {
             return;
         }
-        let result = failover::probe_with_uplink_guard(&check.controller, &selected, "DIRECT").await;
+        let result =
+            failover::probe_with_uplink_guard(&check.controller, &selected, "DIRECT").await;
         let confirmed_down = {
             let Ok(mut slot) = self.slot.lock() else {
                 return;
@@ -865,7 +875,10 @@ impl Supervisor {
             active.health.record(result);
             let down = active.health.state == Reachability::Unreachable;
             if down && previous != Reachability::Unreachable {
-                slot.record("warn", format!("Mihomo 当前节点「{selected}」连续两次探测失败"));
+                slot.record(
+                    "warn",
+                    format!("Mihomo 当前节点「{selected}」连续两次探测失败"),
+                );
             }
             down
         };
@@ -924,7 +937,10 @@ impl Supervisor {
                 .await
                 .is_ok()
         {
-            let _ = check.controller.close_connections_for_chain(&selected).await;
+            let _ = check
+                .controller
+                .close_connections_for_chain(&selected)
+                .await;
             let group_name = primary.name.clone();
             self.update_plan_inner(
                 &check.session,

@@ -393,9 +393,15 @@ impl Controller {
             .await
             .map_err(|_| "内核 DNS 查询请求失败")?;
         if !response.status().is_success() {
-            return Err(format!("内核不支持实时 DNS 查询（HTTP {}）", response.status().as_u16()));
+            return Err(format!(
+                "内核不支持实时 DNS 查询（HTTP {}）",
+                response.status().as_u16()
+            ));
         }
-        let bytes = response.bytes().await.map_err(|_| "读取内核 DNS 响应失败")?;
+        let bytes = response
+            .bytes()
+            .await
+            .map_err(|_| "读取内核 DNS 响应失败")?;
         serde_json::from_slice(&bytes).map_err(|_| "内核 DNS 响应格式无效".into())
     }
 
@@ -418,7 +424,8 @@ impl Controller {
         still_current: impl Fn() -> bool,
         receive: impl FnMut(&'static str, String),
     ) {
-        self.stream_logs_at_level("debug", still_current, receive).await;
+        self.stream_logs_at_level("debug", still_current, receive)
+            .await;
     }
 
     async fn stream_logs_at_level(
@@ -437,7 +444,10 @@ impl Controller {
             return;
         };
         let request = client
-            .get(format!("http://127.0.0.1:{}/logs?level={level_param}", self.port))
+            .get(format!(
+                "http://127.0.0.1:{}/logs?level={level_param}",
+                self.port
+            ))
             .bearer_auth(self.secret.to_string());
         let Ok(Ok(mut response)) =
             tokio::time::timeout(Duration::from_secs(45), request.send()).await
@@ -591,11 +601,20 @@ pub fn parse_dns_log_line(raw: &str) -> Option<DnsLogEntry> {
         return None;
     }
 
-    let qtype = if clean.split_whitespace().any(|tok| tok.trim_matches(|c: char| !c.is_ascii_alphanumeric()) == "AAAA") {
+    let qtype = if clean
+        .split_whitespace()
+        .any(|tok| tok.trim_matches(|c: char| !c.is_ascii_alphanumeric()) == "AAAA")
+    {
         "AAAA"
-    } else if clean.split_whitespace().any(|tok| tok.trim_matches(|c: char| !c.is_ascii_alphanumeric()) == "A") {
+    } else if clean
+        .split_whitespace()
+        .any(|tok| tok.trim_matches(|c: char| !c.is_ascii_alphanumeric()) == "A")
+    {
         "A"
-    } else if clean.split_whitespace().any(|tok| tok.trim_matches(|c: char| !c.is_ascii_alphanumeric()) == "HTTPS") {
+    } else if clean
+        .split_whitespace()
+        .any(|tok| tok.trim_matches(|c: char| !c.is_ascii_alphanumeric()) == "HTTPS")
+    {
         "HTTPS"
     } else {
         ""

@@ -1,29 +1,65 @@
 use rusqlite::{params, Connection};
 use std::{fs, path::PathBuf, ptr};
 use tauri::Manager;
-use winapi::um::{dpapi::{CryptProtectData, CryptUnprotectData, CRYPTPROTECT_UI_FORBIDDEN}, winbase::LocalFree, wincrypt::DATA_BLOB};
+use winapi::um::{
+    dpapi::{CryptProtectData, CryptUnprotectData, CRYPTPROTECT_UI_FORBIDDEN},
+    winbase::LocalFree,
+    wincrypt::DATA_BLOB,
+};
 
 pub(crate) fn transform(input: &[u8], encrypt: bool) -> Result<Vec<u8>, String> {
     const LIMIT: usize = 32 * 1024 * 1024;
     let limit = if encrypt { LIMIT } else { LIMIT + 64 * 1024 };
-    if input.len() > limit { return Err("订阅和规则数据过大".into()); }
-    let mut source = DATA_BLOB { cbData: input.len() as u32, pbData: input.as_ptr() as *mut u8 };
-    let mut output = DATA_BLOB { cbData: 0, pbData: ptr::null_mut() };
+    if input.len() > limit {
+        return Err("订阅和规则数据过大".into());
+    }
+    let mut source = DATA_BLOB {
+        cbData: input.len() as u32,
+        pbData: input.as_ptr() as *mut u8,
+    };
+    let mut output = DATA_BLOB {
+        cbData: 0,
+        pbData: ptr::null_mut(),
+    };
     let ok = unsafe {
         if encrypt {
-            CryptProtectData(&mut source, ptr::null(), ptr::null_mut(), ptr::null_mut(), ptr::null_mut(), CRYPTPROTECT_UI_FORBIDDEN, &mut output)
+            CryptProtectData(
+                &mut source,
+                ptr::null(),
+                ptr::null_mut(),
+                ptr::null_mut(),
+                ptr::null_mut(),
+                CRYPTPROTECT_UI_FORBIDDEN,
+                &mut output,
+            )
         } else {
-            CryptUnprotectData(&mut source, ptr::null_mut(), ptr::null_mut(), ptr::null_mut(), ptr::null_mut(), CRYPTPROTECT_UI_FORBIDDEN, &mut output)
+            CryptUnprotectData(
+                &mut source,
+                ptr::null_mut(),
+                ptr::null_mut(),
+                ptr::null_mut(),
+                ptr::null_mut(),
+                CRYPTPROTECT_UI_FORBIDDEN,
+                &mut output,
+            )
         }
     };
-    if ok == 0 { return Err("Windows 数据保护操作失败".into()); }
-    let result = unsafe { std::slice::from_raw_parts(output.pbData, output.cbData as usize).to_vec() };
-    unsafe { LocalFree(output.pbData as *mut _); }
+    if ok == 0 {
+        return Err("Windows 数据保护操作失败".into());
+    }
+    let result =
+        unsafe { std::slice::from_raw_parts(output.pbData, output.cbData as usize).to_vec() };
+    unsafe {
+        LocalFree(output.pbData as *mut _);
+    }
     Ok(result)
 }
 
 fn database(app: &tauri::AppHandle) -> Result<Connection, String> {
-    let dir: PathBuf = app.path().app_data_dir().map_err(|_| "无法定位应用数据目录")?;
+    let dir: PathBuf = app
+        .path()
+        .app_data_dir()
+        .map_err(|_| "无法定位应用数据目录")?;
     fs::create_dir_all(&dir).map_err(|_| "无法创建应用数据目录")?;
     let conn = Connection::open(dir.join("relaydesk.db")).map_err(|_| "无法打开订阅数据库")?;
     conn.execute_batch(
@@ -70,7 +106,10 @@ fn read_encrypted_row(conn: &Connection, table: &str) -> Result<Option<Vec<u8>>,
     let mut stmt = conn.prepare(&sql).map_err(|_| "无法读取订阅")?;
     let mut rows = stmt.query([]).map_err(|_| "无法读取订阅")?;
     match rows.next().map_err(|_| "无法读取订阅")? {
-        Some(row) => row.get::<_, Vec<u8>>(0).map(Some).map_err(|_| "订阅数据无效".into()),
+        Some(row) => row
+            .get::<_, Vec<u8>>(0)
+            .map(Some)
+            .map_err(|_| "订阅数据无效".into()),
         None => Ok(None),
     }
 }
@@ -117,7 +156,9 @@ mod tests {
     fn encrypted_data_roundtrips_without_plaintext() {
         let plaintext = b"subscription-secret-example";
         let ciphertext = transform(plaintext, true).unwrap();
-        assert!(!ciphertext.windows(plaintext.len()).any(|part| part == plaintext));
+        assert!(!ciphertext
+            .windows(plaintext.len())
+            .any(|part| part == plaintext));
         assert_eq!(transform(&ciphertext, false).unwrap(), plaintext);
     }
     #[test]
@@ -130,7 +171,11 @@ mod tests {
         .unwrap();
         store(&conn, "previous-secret").unwrap();
         assert!(store(&conn, &"x".repeat(32 * 1024 * 1024 + 1)).is_err());
-        let encrypted: Vec<u8> = conn.query_row("SELECT encrypted FROM subscription WHERE id=1", [], |row| row.get(0)).unwrap();
+        let encrypted: Vec<u8> = conn
+            .query_row("SELECT encrypted FROM subscription WHERE id=1", [], |row| {
+                row.get(0)
+            })
+            .unwrap();
         assert!(!encrypted.windows(15).any(|part| part == b"previous-secret"));
         assert_eq!(transform(&encrypted, false).unwrap(), b"previous-secret");
     }
@@ -145,8 +190,11 @@ mod tests {
         store(&conn, "first-good").unwrap();
         store(&conn, "second-good").unwrap();
         assert_eq!(load_from(&conn).unwrap().as_deref(), Some("second-good"));
-        conn.execute("UPDATE subscription SET encrypted = X'DEADBEEF' WHERE id = 1", [])
-            .unwrap();
+        conn.execute(
+            "UPDATE subscription SET encrypted = X'DEADBEEF' WHERE id = 1",
+            [],
+        )
+        .unwrap();
         assert_eq!(load_from(&conn).unwrap().as_deref(), Some("first-good"));
     }
 }

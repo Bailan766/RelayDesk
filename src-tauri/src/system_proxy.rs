@@ -277,7 +277,9 @@ pub fn watch_internet_settings(
     impl Drop for RegKeyGuard {
         fn drop(&mut self) {
             if !self.0.is_null() {
-                unsafe { RegCloseKey(self.0); }
+                unsafe {
+                    RegCloseKey(self.0);
+                }
             }
         }
     }
@@ -286,19 +288,30 @@ pub fn watch_internet_settings(
     impl Drop for EventGuard {
         fn drop(&mut self) {
             if !self.0.is_null() {
-                unsafe { CloseHandle(self.0); }
+                unsafe {
+                    CloseHandle(self.0);
+                }
             }
         }
     }
 
-    let subkey: Vec<u16> = std::ffi::OsStr::new("Software\\Microsoft\\Windows\\CurrentVersion\\Internet Settings")
-        .encode_wide()
-        .chain([0])
-        .collect();
+    let subkey: Vec<u16> =
+        std::ffi::OsStr::new("Software\\Microsoft\\Windows\\CurrentVersion\\Internet Settings")
+            .encode_wide()
+            .chain([0])
+            .collect();
 
     std::thread::spawn(move || {
         let mut raw_key: Hkey = ptr::null_mut();
-        if unsafe { RegOpenKeyExW(HKEY_CURRENT_USER, subkey.as_ptr(), 0, KEY_NOTIFY, &mut raw_key) } != 0
+        if unsafe {
+            RegOpenKeyExW(
+                HKEY_CURRENT_USER,
+                subkey.as_ptr(),
+                0,
+                KEY_NOTIFY,
+                &mut raw_key,
+            )
+        } != 0
             || raw_key.is_null()
         {
             return;

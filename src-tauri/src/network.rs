@@ -13,6 +13,8 @@ use std::{
     os::windows::io::AsRawHandle,
     process::{Child, Command, Stdio},
 };
+#[cfg(test)]
+use winapi::um::processthreadsapi::GetProcessId;
 use winapi::{
     shared::{
         ifdef::NET_LUID,
@@ -39,8 +41,6 @@ use winapi::{
         },
     },
 };
-#[cfg(test)]
-use winapi::um::processthreadsapi::GetProcessId;
 
 use tun_control::TunControl;
 
@@ -324,12 +324,9 @@ pub fn recover() -> Result<(), String> {
         let Some(name) = filename.to_str() else {
             continue;
         };
-        let is_hex_token = |token: &str| {
-            token.len() == 32 && token.bytes().all(|byte| byte.is_ascii_hexdigit())
-        };
-        if name
-            .strip_prefix("mihomo-")
-            .is_some_and(is_hex_token)
+        let is_hex_token =
+            |token: &str| token.len() == 32 && token.bytes().all(|byte| byte.is_ascii_hexdigit());
+        if name.strip_prefix("mihomo-").is_some_and(is_hex_token)
             && entry.file_type().is_ok_and(|kind| kind.is_dir())
         {
             let _ = fs::remove_dir_all(entry.path());
@@ -904,7 +901,9 @@ fn tun_config(config: &Value, port: u16, interface_name: &str) -> Option<Value> 
         dns_rules.push(json!({"domain": direct_domains, "action": "route", "server": "bootstrap"}));
     }
     if !direct_suffixes.is_empty() {
-        dns_rules.push(json!({"domain_suffix": direct_suffixes, "action": "route", "server": "bootstrap"}));
+        dns_rules.push(
+            json!({"domain_suffix": direct_suffixes, "action": "route", "server": "bootstrap"}),
+        );
     }
     dns_rules.push(json!({"inbound":["tun","local"],"action":"route","server":"remote"}));
     let mut route_out = serde_json::Map::from_iter([
@@ -969,10 +968,7 @@ struct MihomoRestart {
     routing_mode: RoutingMode,
 }
 
-fn request_mihomo_restart(
-    home: &std::path::Path,
-    restart: &MihomoRestart,
-) -> Result<(), String> {
+fn request_mihomo_restart(home: &std::path::Path, restart: &MihomoRestart) -> Result<(), String> {
     let data = serde_json::to_vec(restart).map_err(|_| "无法保存 Mihomo 恢复状态")?;
     let protected = crate::storage::transform(&data, true)?;
     let temporary = home.join(format!("restart-{}.tmp", uuid::Uuid::new_v4().simple()));
@@ -1029,7 +1025,9 @@ const MAX_PROVIDER_CACHE_BYTES: u64 = 32 * 1024 * 1024;
 const MAX_PROVIDER_CACHE_FILES: usize = 128;
 const MAX_PROVIDER_CACHE_AGE: Duration = Duration::from_secs(30 * 24 * 3600);
 
-fn valid_provider_cache_entry(entry: &fs::DirEntry) -> Option<(PathBuf, String, std::time::SystemTime)> {
+fn valid_provider_cache_entry(
+    entry: &fs::DirEntry,
+) -> Option<(PathBuf, String, std::time::SystemTime)> {
     let meta = entry.metadata().ok()?;
     if !meta.is_file() || meta.len() == 0 || meta.len() > MAX_PROVIDER_CACHE_BYTES {
         return None;
@@ -1447,9 +1445,7 @@ impl Session {
                 .generation
                 .load(std::sync::atomic::Ordering::Acquire);
         }
-        self.tun_control
-            .as_ref()
-            .map_or(0, TunControl::generation)
+        self.tun_control.as_ref().map_or(0, TunControl::generation)
     }
 
     pub fn configure_tun_recovery(&self, enabled: bool) {
@@ -1684,9 +1680,21 @@ fn attach_core_logger(
     child: &mut Child,
     label: &'static str,
 ) -> std::sync::Arc<std::sync::Mutex<std::collections::VecDeque<String>>> {
-    let tail = std::sync::Arc::new(std::sync::Mutex::new(std::collections::VecDeque::with_capacity(12)));
-    attach_pipe_logger(child.stdout.take(), label, "info", std::sync::Arc::clone(&tail));
-    attach_pipe_logger(child.stderr.take(), label, "error", std::sync::Arc::clone(&tail));
+    let tail = std::sync::Arc::new(std::sync::Mutex::new(
+        std::collections::VecDeque::with_capacity(12),
+    ));
+    attach_pipe_logger(
+        child.stdout.take(),
+        label,
+        "info",
+        std::sync::Arc::clone(&tail),
+    );
+    attach_pipe_logger(
+        child.stderr.take(),
+        label,
+        "error",
+        std::sync::Arc::clone(&tail),
+    );
     tail
 }
 
@@ -1974,7 +1982,11 @@ fn run_worker(args: &[String]) -> Result<(), String> {
         }
         command
             .stdin(Stdio::piped())
-            .stdout(if home.is_some() { Stdio::piped() } else { Stdio::null() })
+            .stdout(if home.is_some() {
+                Stdio::piped()
+            } else {
+                Stdio::null()
+            })
             .stderr(Stdio::piped());
         command
     };
@@ -2119,7 +2131,14 @@ fn run_worker(args: &[String]) -> Result<(), String> {
     let mut started = Instant::now();
     let mut failed = false;
     'session: loop {
-        let lost = supervise_core(&mut child, &lifetime, &interface, route, address, &controller);
+        let lost = supervise_core(
+            &mut child,
+            &lifetime,
+            &interface,
+            route,
+            address,
+            &controller,
+        );
         if lost {
             if let Some(control) = &control {
                 control.begin_recovery();
@@ -2189,9 +2208,13 @@ fn run_worker(args: &[String]) -> Result<(), String> {
                 std::net::Ipv4Addr::new(172, 28, 254, 1)
             };
             let deadline = Instant::now() + timeout;
-            if let Ok((mut next, replacement_route)) =
-                launch(&replacement, deadline, &interface, next_tun_ipv4, Some(control))
-            {
+            if let Ok((mut next, replacement_route)) = launch(
+                &replacement,
+                deadline,
+                &interface,
+                next_tun_ipv4,
+                Some(control),
+            ) {
                 if core == Core::Mihomo {
                     restore_policy_choices(&controller, &mihomo_selections, deadline);
                     if !matches!(next.try_wait(), Ok(None)) {
@@ -2386,7 +2409,11 @@ mod tests {
         fs::create_dir_all(home_a.join("proxy-providers")).unwrap();
         fs::create_dir_all(&home_b).unwrap();
 
-        fs::write(home_a.join("rule-providers").join("abc.cache"), b"payload:\n  - DOMAIN,example.com\n").unwrap();
+        fs::write(
+            home_a.join("rule-providers").join("abc.cache"),
+            b"payload:\n  - DOMAIN,example.com\n",
+        )
+        .unwrap();
         fs::write(home_a.join("proxy-providers").join("empty.cache"), b"").unwrap();
         fs::write(home_a.join("rule-providers").join("ignore.txt"), b"nope").unwrap();
         fs::write(home_a.join("cache.db"), b"fakeip-db").unwrap();

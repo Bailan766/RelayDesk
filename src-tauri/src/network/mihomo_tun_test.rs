@@ -169,7 +169,10 @@ struct LogDumpOnPanic;
 impl Drop for LogDumpOnPanic {
     fn drop(&mut self) {
         if std::thread::panicking() {
-            eprintln!("=== relaydesk.log tail ===\n{}", read_installed_log_tail(60));
+            eprintln!(
+                "=== relaydesk.log tail ===\n{}",
+                read_installed_log_tail(60)
+            );
         }
         env::remove_var("RELAYDESK_CORE_LOG_LEVEL");
     }
@@ -188,13 +191,7 @@ fn installed_mihomo_profile_captures_tcp_udp_and_dns_then_releases_the_tun() {
     let http = thread::spawn(move || {
         let deadline = Instant::now() + Duration::from_secs(45);
         let v6 = format!("[{TARGET_V6}]");
-        for destination in [
-            TARGET,
-            TARGET,
-            v6.as_str(),
-            UPDATED_TARGET,
-            POLICY_DNS_NAME,
-        ] {
+        for destination in [TARGET, TARGET, v6.as_str(), UPDATED_TARGET, POLICY_DNS_NAME] {
             let mut socket = loop {
                 match connect_proxy.accept() {
                     Ok((socket, _)) => break socket,

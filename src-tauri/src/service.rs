@@ -48,11 +48,10 @@ use winapi::{
             ControlService, CreateServiceW, DeleteService, OpenSCManagerW, OpenServiceW,
             QueryServiceStatus, RegisterServiceCtrlHandlerW, SetServiceStatus,
             StartServiceCtrlDispatcherW, StartServiceW, SC_HANDLE, SC_MANAGER_ALL_ACCESS,
-            SC_MANAGER_CONNECT, SERVICE_ACCEPT_SHUTDOWN, SERVICE_ACCEPT_STOP,
-            SERVICE_ALL_ACCESS, SERVICE_CONTROL_INTERROGATE, SERVICE_CONTROL_SHUTDOWN,
-            SERVICE_CONTROL_STOP, SERVICE_QUERY_STATUS, SERVICE_RUNNING, SERVICE_START_PENDING,
-            SERVICE_STATUS, SERVICE_STATUS_HANDLE, SERVICE_STOPPED, SERVICE_STOP_PENDING,
-            SERVICE_TABLE_ENTRYW,
+            SC_MANAGER_CONNECT, SERVICE_ACCEPT_SHUTDOWN, SERVICE_ACCEPT_STOP, SERVICE_ALL_ACCESS,
+            SERVICE_CONTROL_INTERROGATE, SERVICE_CONTROL_SHUTDOWN, SERVICE_CONTROL_STOP,
+            SERVICE_QUERY_STATUS, SERVICE_RUNNING, SERVICE_START_PENDING, SERVICE_STATUS,
+            SERVICE_STATUS_HANDLE, SERVICE_STOPPED, SERVICE_STOP_PENDING, SERVICE_TABLE_ENTRYW,
         },
     },
 };
@@ -164,7 +163,11 @@ pub struct ServiceSession {
 
 impl ServiceSession {
     pub fn active_tun_interface(&self) -> Option<String> {
-        self.state.tun_interface.lock().ok().and_then(|guard| guard.clone())
+        self.state
+            .tun_interface
+            .lock()
+            .ok()
+            .and_then(|guard| guard.clone())
     }
 
     pub fn send_command(&self, command: &PipeCommand) -> Result<(), String> {
@@ -389,30 +392,38 @@ pub(crate) fn try_start_tun(
         Ok(event) => event,
         Err(_) => return Some(Err("后台服务返回无效响应".into())),
     };
-    let (id, ready_port, controller, tun_interface, tun_ipv6, allow_lan, tun_stack, tun_strict_route) =
-        match event {
-            PipeEvent::Ready {
-                id,
-                port,
-                controller,
-                tun_interface,
-                tun_ipv6,
-                allow_lan,
-                tun_stack,
-                tun_strict_route,
-            } => (
-                id,
-                port,
-                controller,
-                tun_interface,
-                tun_ipv6,
-                allow_lan,
-                tun_stack,
-                tun_strict_route,
-            ),
-            PipeEvent::Error { message } => return Some(Err(message)),
-            _ => return Some(Err("后台服务返回未预期的启动状态".into())),
-        };
+    let (
+        id,
+        ready_port,
+        controller,
+        tun_interface,
+        tun_ipv6,
+        allow_lan,
+        tun_stack,
+        tun_strict_route,
+    ) = match event {
+        PipeEvent::Ready {
+            id,
+            port,
+            controller,
+            tun_interface,
+            tun_ipv6,
+            allow_lan,
+            tun_stack,
+            tun_strict_route,
+        } => (
+            id,
+            port,
+            controller,
+            tun_interface,
+            tun_ipv6,
+            allow_lan,
+            tun_stack,
+            tun_strict_route,
+        ),
+        PipeEvent::Error { message } => return Some(Err(message)),
+        _ => return Some(Err("后台服务返回未预期的启动状态".into())),
+    };
     let state = Arc::new(ServiceRuntimeState {
         running: AtomicBool::new(true),
         recovering: AtomicBool::new(false),
@@ -572,7 +583,8 @@ pub fn install_current() -> Result<(), String> {
 
     fs::create_dir_all(&target_dir).map_err(|_| "无法创建后台服务目录")?;
     let exe_dest = target_dir.join("relaydesk-service.exe");
-    fs::copy(&current_exe, &exe_dest).map_err(|_| "无法复制服务程序文件（请先停止使用服务的代理后重试）")?;
+    fs::copy(&current_exe, &exe_dest)
+        .map_err(|_| "无法复制服务程序文件（请先停止使用服务的代理后重试）")?;
     for required in ["sing-box.exe", "mihomo.exe", "wintun.dll"] {
         let src = source_dir.join(required);
         if !src.is_file() {
@@ -1053,8 +1065,8 @@ unsafe extern "system" fn service_main(_argc: DWORD, _argv: *mut *mut u16) {
             continue;
         };
         let raw = pipe.as_raw_handle() as HANDLE;
-        let connected = ConnectNamedPipe(raw, ptr::null_mut()) != 0
-            || GetLastError() == ERROR_PIPE_CONNECTED;
+        let connected =
+            ConnectNamedPipe(raw, ptr::null_mut()) != 0 || GetLastError() == ERROR_PIPE_CONNECTED;
         if STOP_REQUESTED.load(Ordering::Acquire) {
             let _ = DisconnectNamedPipe(raw);
             break;

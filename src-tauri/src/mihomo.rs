@@ -127,7 +127,9 @@ pub fn prepare_with_lan(
             .entry("keep-alive-interval")
             .or_insert_with(|| json!(15));
     }
-    config.entry("tcp-concurrent").or_insert_with(|| json!(true));
+    config
+        .entry("tcp-concurrent")
+        .or_insert_with(|| json!(true));
     config.entry("unified-delay").or_insert_with(|| json!(true));
     config
         .entry("find-process-mode")
@@ -188,14 +190,7 @@ pub fn prepare_native_tun_with_lan(
     allow_lan: bool,
 ) -> Result<Value, String> {
     prepare_native_tun_with_options(
-        config,
-        port,
-        mode,
-        interface,
-        tun_ipv6,
-        allow_lan,
-        "mixed",
-        true,
+        config, port, mode, interface, tun_ipv6, allow_lan, "mixed", true,
     )
 }
 
@@ -309,7 +304,10 @@ mod tests {
         .unwrap();
         assert_eq!(prepared["dns"]["enable"], true);
         assert!(prepared["dns"].get("listen").is_none());
-        assert_eq!(prepared["dns"]["nameserver"], configured["dns"]["nameserver"]);
+        assert_eq!(
+            prepared["dns"]["nameserver"],
+            configured["dns"]["nameserver"]
+        );
         assert_eq!(prepared["dns"]["enhanced-mode"], "fake-ip");
         assert_eq!(prepared["dns"]["fake-ip-range"], "198.19.55.1/24");
         assert_eq!(
@@ -320,7 +318,10 @@ mod tests {
         assert_eq!(prepared["tun"]["device"], "RelayDesk-test1234");
         assert_eq!(prepared["tun"]["stack"], "mixed");
         assert!(prepared["tun"].get("inet4-address").is_none());
-        assert_eq!(prepared["tun"]["inet6-address"], json!(["fdfe:dcba:9876::1/126"]));
+        assert_eq!(
+            prepared["tun"]["inet6-address"],
+            json!(["fdfe:dcba:9876::1/126"])
+        );
 
         for config in [
             json!({"rules":["MATCH,DIRECT"]}),

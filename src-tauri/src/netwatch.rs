@@ -86,8 +86,8 @@ fn cleanup_on_network_change(
     let handle = app.clone();
     tauri::async_runtime::spawn(async move {
         let closed = controller.close_all_connections().await.is_ok();
-        let flushed = core == crate::network::Core::Mihomo
-            && controller.flush_fakeip_cache().await.is_ok();
+        let flushed =
+            core == crate::network::Core::Mihomo && controller.flush_fakeip_cache().await.is_ok();
         if closed || flushed {
             let msg = match (closed, flushed) {
                 (true, true) => "已清理休眠/切网残留连接并刷新 Fake-IP 缓存",
@@ -117,7 +117,9 @@ unsafe extern "system" fn power_wnd_proc(
                     let now = now_ms();
                     let prev = LAST_POWER_RESUME_MS.swap(now, Ordering::AcqRel);
                     if now.saturating_sub(prev) >= 2000 {
-                        let target = app.state::<Supervisor>().on_network_change("system-resumed");
+                        let target = app
+                            .state::<Supervisor>()
+                            .on_network_change("system-resumed");
                         cleanup_on_network_change(app, target);
                         let _ = app.emit("network-watch", NetworkWatchEvent { kind: "resume" });
                     }
@@ -166,7 +168,11 @@ pub fn start(app: tauri::AppHandle) {
             )
         };
         if status != 0 || handle.is_null() {
-            crate::logs::append("netwatch", "warn", &format!("未能注册网卡变更监听 ({status})"));
+            crate::logs::append(
+                "netwatch",
+                "warn",
+                &format!("未能注册网卡变更监听 ({status})"),
+            );
             return;
         }
         let _guard = MibHandle(handle);

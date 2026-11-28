@@ -13,8 +13,8 @@ mod failover;
 mod hotkeys;
 mod logs;
 mod mihomo;
-mod network;
 mod netwatch;
+mod network;
 mod probes;
 mod service;
 mod storage;
@@ -342,10 +342,7 @@ async fn probe_dns_resolution(
     qtype: Option<String>,
     state: tauri::State<'_, ProxyState>,
 ) -> Result<DnsProbeReport, String> {
-    let normalized = domain
-        .trim()
-        .trim_end_matches('.')
-        .to_ascii_lowercase();
+    let normalized = domain.trim().trim_end_matches('.').to_ascii_lowercase();
     if normalized.is_empty()
         || normalized.len() > 253
         || normalized.contains("://")
@@ -384,7 +381,8 @@ async fn probe_dns_resolution(
         Some((network::Core::Singbox, _, port, _)) => (
             Some(*port),
             None,
-            "节点模式 + 系统/本地代理：浏览器等经代理域名由远端节点解析；本机系统探测走物理 DNS".to_owned(),
+            "节点模式 + 系统/本地代理：浏览器等经代理域名由远端节点解析；本机系统探测走物理 DNS"
+                .to_owned(),
         ),
         Some((network::Core::Mihomo, mode, port, ctrl)) if mode == "tun" => (
             Some(*port),
@@ -733,7 +731,8 @@ async fn check_app_update(state: tauri::State<'_, ProxyState>) -> Result<AppUpda
             .ok()
     });
     const OFFICIAL_API: &str = "https://api.github.com/repos/Bailan766/RelayDesk/releases/latest";
-    const MIRROR_API: &str = "https://gh-proxy.com/https://api.github.com/repos/Bailan766/RelayDesk/releases/latest";
+    const MIRROR_API: &str =
+        "https://gh-proxy.com/https://api.github.com/repos/Bailan766/RelayDesk/releases/latest";
     let mut release: Option<LatestRelease> = None;
     if let Some(client) = &proxy_client {
         if let Ok(resp) = client.get(OFFICIAL_API).send().await {
@@ -758,8 +757,13 @@ async fn check_app_update(state: tauri::State<'_, ProxyState>) -> Result<AppUpda
             }
         }
     }
-    let release = release.ok_or_else(|| "无法从 GitHub 或 gh-proxy 加速源检查更新，请稍后重试".to_string())?;
-    let latest_clean = release.tag_name.trim().trim_start_matches(['v', 'V']).to_owned();
+    let release = release
+        .ok_or_else(|| "无法从 GitHub 或 gh-proxy 加速源检查更新，请稍后重试".to_string())?;
+    let latest_clean = release
+        .tag_name
+        .trim()
+        .trim_start_matches(['v', 'V'])
+        .to_owned();
     let has_update = match (parse_semver(&current), parse_semver(&release.tag_name)) {
         (Some(cur), Some(lat)) => lat > cur,
         _ => false,
@@ -776,7 +780,10 @@ async fn check_app_update(state: tauri::State<'_, ProxyState>) -> Result<AppUpda
     let mirror_download_url = download_url
         .as_ref()
         .map(|url| format!("https://gh-proxy.com/{url}"));
-    let release_url = if release.html_url.starts_with("https://github.com/Bailan766/RelayDesk/releases") {
+    let release_url = if release
+        .html_url
+        .starts_with("https://github.com/Bailan766/RelayDesk/releases")
+    {
         release.html_url
     } else {
         "https://github.com/Bailan766/RelayDesk/releases".to_owned()
@@ -887,7 +894,12 @@ async fn download_and_install_update(
         .await
         .map_err(|_| "下载安装包失败，请检查网络或切换下载线路".to_string())?
         .error_for_status()
-        .map_err(|status| format!("下载服务器返回异常（HTTP {:?}）", status.status().map(|s| s.as_u16())))?;
+        .map_err(|status| {
+            format!(
+                "下载服务器返回异常（HTTP {:?}）",
+                status.status().map(|s| s.as_u16())
+            )
+        })?;
 
     const MAX_INSTALLER_BYTES: u64 = 128 * 1024 * 1024;
     let total = response.content_length();
@@ -995,7 +1007,14 @@ async fn download_and_install_update(
                       $p = Start-Process -FilePath $env:RELAYDESK_UPDATER_EXE -ArgumentList '/S' -Wait -PassThru; \
                       if ($p.ExitCode -eq 0 -and (Test-Path $env:RELAYDESK_TARGET_EXE)) { Start-Process -FilePath $env:RELAYDESK_TARGET_EXE }";
         Command::new("powershell")
-            .args(["-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-Command", script])
+            .args([
+                "-NoProfile",
+                "-NonInteractive",
+                "-WindowStyle",
+                "Hidden",
+                "-Command",
+                script,
+            ])
             .env("RELAYDESK_PARENT_PID", &pid)
             .env("RELAYDESK_UPDATER_EXE", &final_path)
             .env("RELAYDESK_TARGET_EXE", &relaunch_exe)
@@ -1167,7 +1186,11 @@ fn update_tray_state(
             "状态：未连接".to_owned()
         };
         let _ = ui.status.set_text(&status_text);
-        let _ = ui.toggle.set_text(if running { "断开代理" } else { "连接代理" });
+        let _ = ui.toggle.set_text(if running {
+            "断开代理"
+        } else {
+            "连接代理"
+        });
         let _ = ui.rule.set_checked(routing_mode == "rule");
         let _ = ui.global.set_checked(routing_mode == "global");
         let _ = ui.direct.set_checked(routing_mode == "direct");
@@ -1461,10 +1484,11 @@ fn is_local_or_private_http(target: &url::Url) -> bool {
     if host.eq_ignore_ascii_case("localhost") {
         return true;
     }
-    match host.trim_matches(|c| c == '[' || c == ']').parse::<std::net::IpAddr>() {
-        Ok(std::net::IpAddr::V4(ip)) => {
-            ip.is_loopback() || ip.is_private() || ip.is_link_local()
-        }
+    match host
+        .trim_matches(|c| c == '[' || c == ']')
+        .parse::<std::net::IpAddr>()
+    {
+        Ok(std::net::IpAddr::V4(ip)) => ip.is_loopback() || ip.is_private() || ip.is_link_local(),
         Ok(std::net::IpAddr::V6(ip)) => ip.is_loopback(),
         Err(_) => false,
     }
@@ -1523,7 +1547,9 @@ async fn fetch_subscription(
     let parsed = url::Url::parse(&address).map_err(|_| "订阅地址无效")?;
     let request = request.unwrap_or_default();
     if !subscription_url_allowed(&parsed, request.allow_http) {
-        return Err("请输入不含账号密码的 HTTPS 订阅地址（或内网 HTTP / 在请求设置中允许 HTTP）".into());
+        return Err(
+            "请输入不含账号密码的 HTTPS 订阅地址（或内网 HTTP / 在请求设置中允许 HTTP）".into(),
+        );
     }
     let port = if matches!(&request.route, SubscriptionRoute::Relaydesk) {
         running_port(&state)
@@ -1667,7 +1693,10 @@ mod single_instance {
     static HOLDER: Mutex<usize> = Mutex::new(0);
 
     fn wide(value: &str) -> Vec<u16> {
-        std::ffi::OsStr::new(value).encode_wide().chain([0]).collect()
+        std::ffi::OsStr::new(value)
+            .encode_wide()
+            .chain([0])
+            .collect()
     }
 
     pub fn acquire_or_exit() {
@@ -1773,15 +1802,25 @@ mod win_reg {
     }
 
     fn wide(text: &str) -> Vec<u16> {
-        std::ffi::OsStr::new(text).encode_wide().chain([0]).collect()
+        std::ffi::OsStr::new(text)
+            .encode_wide()
+            .chain([0])
+            .collect()
     }
 
     pub fn is_enabled() -> bool {
         let subkey = wide(RUN_KEY);
         let name = wide(VALUE_NAME);
         let mut key: Hkey = std::ptr::null_mut();
-        if unsafe { RegOpenKeyExW(HKEY_CURRENT_USER, subkey.as_ptr(), 0, KEY_QUERY_VALUE, &mut key) }
-            != 0
+        if unsafe {
+            RegOpenKeyExW(
+                HKEY_CURRENT_USER,
+                subkey.as_ptr(),
+                0,
+                KEY_QUERY_VALUE,
+                &mut key,
+            )
+        } != 0
         {
             return false;
         }
@@ -1805,8 +1844,15 @@ mod win_reg {
         let subkey = wide(RUN_KEY);
         let name = wide(VALUE_NAME);
         let mut key: Hkey = std::ptr::null_mut();
-        if unsafe { RegOpenKeyExW(HKEY_CURRENT_USER, subkey.as_ptr(), 0, KEY_SET_VALUE, &mut key) }
-            != 0
+        if unsafe {
+            RegOpenKeyExW(
+                HKEY_CURRENT_USER,
+                subkey.as_ptr(),
+                0,
+                KEY_SET_VALUE,
+                &mut key,
+            )
+        } != 0
         {
             return Err("无法打开 Windows 启动项注册表".into());
         }
@@ -1868,22 +1914,57 @@ fn main() {
             let sep1 = PredefinedMenuItem::separator(app)?;
             let show = MenuItem::with_id(app, "show", "打开 RelayDesk", true, None::<&str>)?;
             let toggle = MenuItem::with_id(app, "toggle", "连接代理", true, None::<&str>)?;
-            let rule = CheckMenuItem::with_id(app, "mode_rule", "规则模式", true, true, None::<&str>)?;
-            let global = CheckMenuItem::with_id(app, "mode_global", "全局模式", true, false, None::<&str>)?;
-            let direct = CheckMenuItem::with_id(app, "mode_direct", "直连模式", true, false, None::<&str>)?;
+            let rule =
+                CheckMenuItem::with_id(app, "mode_rule", "规则模式", true, true, None::<&str>)?;
+            let global =
+                CheckMenuItem::with_id(app, "mode_global", "全局模式", true, false, None::<&str>)?;
+            let direct =
+                CheckMenuItem::with_id(app, "mode_direct", "直连模式", true, false, None::<&str>)?;
             let mode_menu = Submenu::with_items(app, "路由模式", true, &[&rule, &global, &direct])?;
-            let entry_system = CheckMenuItem::with_id(app, "entry_system", "系统代理", true, true, None::<&str>)?;
-            let entry_tun = CheckMenuItem::with_id(app, "entry_tun", "TUN 虚拟网卡", true, false, None::<&str>)?;
-            let entry_local = CheckMenuItem::with_id(app, "entry_local", "仅本地端口", true, false, None::<&str>)?;
-            let entry_menu = Submenu::with_items(app, "接管方式", true, &[&entry_system, &entry_tun, &entry_local])?;
-            let quick_empty = MenuItem::with_id(app, "pick_empty", "暂无可切换节点", false, None::<&str>)?;
+            let entry_system =
+                CheckMenuItem::with_id(app, "entry_system", "系统代理", true, true, None::<&str>)?;
+            let entry_tun = CheckMenuItem::with_id(
+                app,
+                "entry_tun",
+                "TUN 虚拟网卡",
+                true,
+                false,
+                None::<&str>,
+            )?;
+            let entry_local = CheckMenuItem::with_id(
+                app,
+                "entry_local",
+                "仅本地端口",
+                true,
+                false,
+                None::<&str>,
+            )?;
+            let entry_menu = Submenu::with_items(
+                app,
+                "接管方式",
+                true,
+                &[&entry_system, &entry_tun, &entry_local],
+            )?;
+            let quick_empty =
+                MenuItem::with_id(app, "pick_empty", "暂无可切换节点", false, None::<&str>)?;
             let quick_menu = Submenu::with_items(app, "快捷切换", true, &[&quick_empty])?;
             let stop = MenuItem::with_id(app, "stop", "停止代理", true, None::<&str>)?;
             let sep2 = PredefinedMenuItem::separator(app)?;
             let quit = MenuItem::with_id(app, "quit", "彻底退出", true, None::<&str>)?;
             let menu = Menu::with_items(
                 app,
-                &[&status, &sep1, &show, &toggle, &quick_menu, &mode_menu, &entry_menu, &stop, &sep2, &quit],
+                &[
+                    &status,
+                    &sep1,
+                    &show,
+                    &toggle,
+                    &quick_menu,
+                    &mode_menu,
+                    &entry_menu,
+                    &stop,
+                    &sep2,
+                    &quit,
+                ],
             )?;
             app.manage(TrayUi {
                 status,
@@ -1963,9 +2044,10 @@ fn main() {
             std::thread::spawn(move || ProxyState::run(handle));
             let guard_app = app.handle().clone();
             let guard_stop = std::sync::Arc::clone(&app.state::<AppPreferences>().proxy_guard_stop);
-            let repair_times = std::sync::Arc::new(std::sync::Mutex::new(
-                std::collections::VecDeque::<std::time::Instant>::new(),
-            ));
+            let repair_times =
+                std::sync::Arc::new(std::sync::Mutex::new(std::collections::VecDeque::<
+                    std::time::Instant,
+                >::new()));
             let warned_ratelimit = std::sync::Arc::new(AtomicBool::new(false));
             system_proxy::watch_internet_settings(guard_stop, move || {
                 let state = guard_app.state::<ProxyState>();
@@ -1992,10 +2074,9 @@ fn main() {
                         .lock()
                         .map(|mut times| {
                             let now = std::time::Instant::now();
-                            while times
-                                .front()
-                                .is_some_and(|t| now.saturating_duration_since(*t) > Duration::from_secs(30))
-                            {
+                            while times.front().is_some_and(|t| {
+                                now.saturating_duration_since(*t) > Duration::from_secs(30)
+                            }) {
                                 times.pop_front();
                             }
                             if times.len() < 3 {
@@ -2009,7 +2090,10 @@ fn main() {
                     if allow_repair {
                         if apply_system_proxy_entry(rechecked_port, bypass.as_deref()).is_ok() {
                             warned_ratelimit.store(false, Ordering::Release);
-                            state.record_notice("info", "检测到系统代理被外部程序修改，已自动写回守护");
+                            state.record_notice(
+                                "info",
+                                "检测到系统代理被外部程序修改，已自动写回守护",
+                            );
                             let _ = guard_app.emit(
                                 "system-proxy-guard",
                                 SystemProxyGuardEvent { status: "repaired" },
@@ -2017,7 +2101,10 @@ fn main() {
                             return;
                         }
                     } else if !warned_ratelimit.swap(true, Ordering::AcqRel) {
-                        state.record_notice("warn", "检测到其他程序反复篡改系统代理，已暂停自动写回并转为提醒");
+                        state.record_notice(
+                            "warn",
+                            "检测到其他程序反复篡改系统代理，已暂停自动写回并转为提醒",
+                        );
                     }
                 }
                 let _ = guard_app.emit(
@@ -2129,7 +2216,6 @@ fn show_main(app: &tauri::AppHandle) {
         let _ = window.set_focus();
     }
 }
-
 
 #[cfg(test)]
 mod updater_tests {
