@@ -1,9 +1,17 @@
-# RelayDesk 1.7.1
+# RelayDesk 1.8.0
 
-Fixes Hysteria2 certificate pinning and upgrades the Windows bundled core.
+RelayDesk 1.8.0 引入全新的**连接工作台、分流工作台、线路检查器与延迟择优选线策略**（继承 `v1.7.1` 随包 `sing-box 1.15.0-alpha.14` 与 Hysteria2 证书固定支持）：
 
-- Upgrade sing-box to `1.15.0-alpha.14`.
-- Convert Hysteria2 `pinSHA256` to sing-box `tls.certificate_sha256` without dropping certificate verification.
-- Remove the deprecated sing-box 1.15 TUN `stack` field that required the removed `with_gvisor` build tag.
-- Bundle sing-box `libcronet.dll` and verify it in the Windows installer smoke test.
-- Windows/MSVC build, TUN recovery, and installer smoke tests pass.
+- **连接工作台（概览页）**：
+  - 统一呈现应用入口、路由模式与当前线路路径，支持直接在工作台切换节点选线策略并实时展示选线依据与检查时间。
+  - 新增本次会话操作记录，集中记录连接/断开、手动切线、路由/接管切换、故障回退、自动抢救与规则验证等关键事件。
+- **节点选线策略与 Mihomo 独立容灾**：
+  - sing-box 节点模式新增「手动选择 / 故障回退 / 延迟择优」三种选线策略；延迟择优每分钟探测同订阅已加载线路，仅在延迟显著改善（至少快 50 ms 且改善 25%）时切换，并带 2 分钟冷却防抖与手动测速并发隔离。
+  - 将 sing-box 选线策略与 Mihomo 原配置「失联自动换线」开关彻底解耦，避免模式间设置互相覆盖，并完整兼容旧版配置迁移。
+- **分流工作台（规则页）**：
+  - 新增规则变更摘要（新增、移除、顺序调整、默认动作、远程规则集及 Mihomo 覆写变动）与活跃目标快照去向对比表。
+  - 新增「应用并验证连接」一键流程，统一执行热重载或节点重连后的单次连通性验证，避免并发校验与意外换线。
+- **线路检查器（节点页）**：
+  - 新增主从式右侧「线路检查」面板，直观展示订阅来源、协议传输、延迟记录与兼容状态，支持一键切换、单节点测速、查看完整参数与筛选一键重置。
+- **构建与质量加固**：
+  - Windows CI 工作流新增 `cargo fmt --check`、`cargo test --locked` 强校验并升级基础 Actions 至 `@v7`，补全工作台纯函数与持久化迁移单元测试。

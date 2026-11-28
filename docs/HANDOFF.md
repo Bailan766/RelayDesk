@@ -1,11 +1,11 @@
 # RelayDesk 项目交接报告
 
-记录日期：2026-11-28。本文描述 `v1.7.0` 重构后的产品架构与待继续推进的事项。
+记录日期：2026-11-28。本文描述 `v1.8.0` 的产品架构与待继续推进的事项。
 
 ## 版本与交付
 
 - 仓库：`Bailan766/RelayDesk`，默认分支为 `main`。
-- 版本：`1.7.1`（[tauri.conf.json](../src-tauri/tauri.conf.json)、[package.json](../package.json)、[Cargo.toml](../src-tauri/Cargo.toml)）。
+- 版本：`1.8.0`（[tauri.conf.json](../src-tauri/tauri.conf.json)、[package.json](../package.json)、[Cargo.toml](../src-tauri/Cargo.toml)）。
 - 产物：Windows x64 安装版和便携版，由 [Windows 工作流](../.github/workflows/windows.yml) 构建；非带 `-` 后缀的 `v*` 标签自动发布为正式 Release。CI 强制校验 `cargo fmt --check` 与 `cargo test --locked`。
 - 固定内核：sing-box `1.15.0-alpha.14` 和 Mihomo `1.19.34`。
 
