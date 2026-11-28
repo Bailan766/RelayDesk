@@ -9,6 +9,7 @@ import {
 } from "./config";
 import { defaultMihomoOverride, sanitizeMihomoOverride, type MihomoOverride } from "./mihomoOverride";
 import { nodeRevision, parseSubscription, type ImportResult, type NodeProfile } from "./subscription";
+import type { SelectionStrategy } from "./workbench";
 
 export type EntryMode = "system" | "tun" | "local";
 export type RoutingMode = "rule" | "global" | "direct";
@@ -56,6 +57,7 @@ export type Workspace = {
   favorites: string[];
   autoReconnect: boolean;
   autoFailover: boolean;
+  selectionStrategy: SelectionStrategy;
   proxyPort: number | null;
   theme: ThemeMode;
   autoConnect: boolean;
@@ -88,6 +90,7 @@ export const emptyWorkspace: Workspace = {
   favorites: [],
   autoReconnect: true,
   autoFailover: true,
+  selectionStrategy: "fallback",
   proxyPort: null,
   theme: "system",
   autoConnect: false,
@@ -348,6 +351,8 @@ export function deserializeWorkspace(raw: string): Workspace {
       : [],
     autoReconnect: saved.autoReconnect !== false,
     autoFailover: saved.autoFailover !== false,
+    selectionStrategy: saved.selectionStrategy === "manual" || saved.selectionStrategy === "latency" || saved.selectionStrategy === "fallback"
+      ? saved.selectionStrategy : saved.autoFailover === false ? "manual" : "fallback",
     proxyPort: Number.isInteger(saved.proxyPort) && saved.proxyPort >= 1024 && saved.proxyPort <= 65535
       ? saved.proxyPort : null,
     theme: saved.theme === "light" || saved.theme === "dark" ? saved.theme : "system",

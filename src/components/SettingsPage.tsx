@@ -2,6 +2,7 @@ import { invoke, isTauri } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { useEffect, useRef, useState, type KeyboardEvent } from "react";
 import { decryptBackup, encryptBackup, isEncryptedBackup } from "../backupCrypto";
+import { selectionStrategies, type SelectionStrategy } from "../workbench";
 import {
   defaultHotkeys,
   defaultProbeUrl,
@@ -472,8 +473,31 @@ export function SettingsPage({
         </div>
         <div className="setting-item">
           <div className="setting-label">
-            <strong>节点失联时自动换线（节点模式 &amp; Mihomo）</strong>
-            <small>确认非本机物理断网且连续两次探测失败后，自动切换到可用线路并清理旧节点上的死连接</small>
+            <strong>节点模式选线策略（sing-box）</strong>
+            <small>
+              {selectionStrategies.find(item => item.value === workspace.selectionStrategy)?.description}
+            </small>
+          </div>
+          <select
+            aria-label="节点模式选线策略"
+            value={workspace.selectionStrategy}
+            disabled={!ready}
+            onChange={e =>
+              void onSave(s => ({
+                ...s,
+                selectionStrategy: e.target.value as SelectionStrategy,
+              }))
+            }
+          >
+            {selectionStrategies.map(item => (
+              <option key={item.value} value={item.value}>{item.label}</option>
+            ))}
+          </select>
+        </div>
+        <div className="setting-item">
+          <div className="setting-label">
+            <strong>Mihomo 原配置失联自动换线</strong>
+            <small>仅作用于 Mihomo 原配置：确认非本机物理断网且连续两次探测失败后，自动切换策略组备用线路</small>
           </div>
           <label className="checkbox-inline">
             <input

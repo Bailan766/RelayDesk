@@ -20,6 +20,8 @@ export function RulesEditor({
   defaultAction,
   dirtyWhileRunning,
   running,
+  busy = false,
+  hideDirtyBanner = false,
   isMihomo = false,
   onDefaultAction,
   onChange,
@@ -32,6 +34,8 @@ export function RulesEditor({
   defaultAction: RuleDefaultAction;
   dirtyWhileRunning: boolean;
   running: boolean;
+  busy?: boolean;
+  hideDirtyBanner?: boolean;
   isMihomo?: boolean;
   onDefaultAction: (action: RuleDefaultAction) => void;
   onChange: (edit: (rules: RouteRule[]) => RouteRule[]) => void;
@@ -148,10 +152,10 @@ export function RulesEditor({
       <p className="rule-hint">
         按从上到下优先匹配，同时作用于节点模式与 Mihomo 原配置头部前置规则。
       </p>
-      {dirtyWhileRunning && running && (
+      {!hideDirtyBanner && dirtyWhileRunning && running && (
         <div className="notice is-warn" role="status">
           <span>{isMihomo ? "分流规则已修改，点击热重载即时生效（不断网）。" : "规则或默认动作已修改，重新连接后立即生效。"}</span>
-          <button type="button" className="mini-btn is-primary" onClick={onApplyReconnect}>
+          <button type="button" className="mini-btn is-primary" disabled={busy} onClick={onApplyReconnect}>
             {isMihomo ? "立即热重载生效" : "立即重连应用"}
           </button>
         </div>
@@ -228,8 +232,8 @@ export function RulesEditor({
 
       <div className="rule-form" style={{ marginTop: 8, marginBottom: 12 }}>
         <input
-          aria-label="规则命中演练"
-          placeholder="规则命中演练：输入域名、URL、IP 或 .exe 进程名（如 api.openai.com）"
+          aria-label="定位命中规则"
+          placeholder="定位命中规则：输入域名、URL、IP 或 .exe 进程名，高亮对应条目（如 api.openai.com）"
           value={probeInput}
           onChange={e => setProbeInput(e.target.value)}
         />

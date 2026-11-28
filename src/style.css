@@ -34,7 +34,8 @@
   --md-sys-color-on-surface-variant: #3f484a;
 
   --md-sys-color-outline: #6f797b;
-  --md-sys-color-outline-variant: #bfc8ca;
+  --md-sys-color-outline-variant: #dce2e4;
+  --border-control: #c5cfd1;
 
   /* M3 State Layer Opacities */
   --md-sys-state-hover: color-mix(in srgb, var(--md-sys-color-on-surface) 8%, transparent);
@@ -127,7 +128,8 @@
   --md-sys-color-on-surface-variant: #bfc8ca;
 
   --md-sys-color-outline: #899294;
-  --md-sys-color-outline-variant: #3f484a;
+  --md-sys-color-outline-variant: #2c3436;
+  --border-control: #434d4f;
 
   --md-sys-elevation-1: 0 1px 3px rgba(0, 0, 0, 0.36);
   --md-sys-elevation-2: 0 2px 6px rgba(0, 0, 0, 0.42);
@@ -182,7 +184,8 @@
     --md-sys-color-on-surface-variant: #bfc8ca;
 
     --md-sys-color-outline: #899294;
-    --md-sys-color-outline-variant: #3f484a;
+    --md-sys-color-outline-variant: #2c3436;
+    --border-control: #434d4f;
 
     --md-sys-elevation-1: 0 1px 3px rgba(0, 0, 0, 0.36);
     --md-sys-elevation-2: 0 2px 6px rgba(0, 0, 0, 0.42);
@@ -229,6 +232,10 @@ button {
 button:disabled {
   cursor: not-allowed;
   opacity: 0.38;
+}
+
+small {
+  font-size: 12px;
 }
 
 .app {
@@ -278,7 +285,7 @@ aside {
 
 .brand small {
   display: block;
-  font-size: 11.5px;
+  font-size: 12px;
   color: var(--text-muted);
   line-height: 16px;
 }
@@ -350,7 +357,7 @@ header {
   align-items: center;
   justify-content: space-between;
   padding: 0 24px;
-  font-size: 12.5px;
+  font-size: 13px;
   color: var(--md-sys-color-on-surface-variant);
   gap: 12px;
 }
@@ -371,7 +378,7 @@ header {
   border-radius: var(--md-sys-shape-corner-full);
   background: var(--md-sys-color-surface-container);
   font-weight: 600;
-  font-size: 12.5px;
+  font-size: 13px;
   color: var(--md-sys-color-on-surface-variant);
 }
 
@@ -411,12 +418,12 @@ header {
   align-items: center;
   gap: 6px;
   min-height: 32px;
-  border: 1px solid var(--md-sys-color-outline-variant);
+  border: 1px solid var(--border-control);
   background: var(--md-sys-color-surface-container-lowest);
   color: var(--md-sys-color-on-surface-variant);
   padding: 4px 12px;
   border-radius: var(--md-sys-shape-corner-small);
-  font-size: 12.5px;
+  font-size: 13px;
   font-weight: 500;
   font-variant-numeric: tabular-nums;
 }
@@ -456,7 +463,7 @@ main {
   flex-shrink: 0;
 }
 
-/* M3 Buttons (Pill Shape: Outlined/Tonal + Filled CTA) */
+/* M3 Buttons (Pill Shape: Outlined/Tonal + Flat Filled CTA) */
 .btn,
 .title button,
 .modal-actions button {
@@ -465,7 +472,7 @@ main {
   justify-content: center;
   gap: 8px;
   min-height: 36px;
-  border: 1px solid var(--md-sys-color-outline-variant);
+  border: 1px solid var(--border-control);
   background: var(--md-sys-color-surface-container-low);
   color: var(--md-sys-color-on-surface);
   border-radius: var(--md-sys-shape-corner-full);
@@ -485,12 +492,10 @@ main {
   background: var(--md-sys-color-primary) !important;
   color: var(--md-sys-color-on-primary) !important;
   border-color: transparent !important;
-  box-shadow: var(--md-sys-elevation-1);
 }
 
 .primary:hover:not(:disabled) {
   background: var(--accent-hover) !important;
-  box-shadow: var(--md-sys-elevation-2);
 }
 
 /* M3 Primary Connect Pill CTA & Error-Container Stop Button */
@@ -508,12 +513,10 @@ main {
   font-size: 14px;
   font-weight: 600;
   min-width: 104px;
-  box-shadow: var(--md-sys-elevation-1);
 }
 
 .connect:hover:not(:disabled) {
   background: var(--accent-hover);
-  box-shadow: var(--md-sys-elevation-2);
 }
 
 .connect.is-stop {
@@ -586,7 +589,7 @@ main {
   color: var(--md-sys-color-on-surface-variant);
   padding: 10px 14px;
   border-radius: var(--md-sys-shape-corner-medium);
-  font-size: 12.5px;
+  font-size: 13px;
   line-height: 1.5;
   margin-top: 10px;
   display: flex;
@@ -616,13 +619,13 @@ main {
 }
 
 .muted {
-  font-size: 12px;
+  font-size: 13px;
   color: var(--text-muted);
 }
 
 .error {
   color: var(--danger);
-  font-size: 12px;
+  font-size: 13px;
 }
 
 .env-row {

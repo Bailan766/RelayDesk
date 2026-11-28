@@ -234,4 +234,27 @@ describe("encrypted workspace data", () => {
     expect(invalidFallback.systemProxyGuard).toBe(true);
     expect(invalidFallback.tunStrictRoute).toBe(true);
   });
+
+  it("persists selectionStrategy independently of autoFailover and migrates legacy v2 payloads", () => {
+    for (const strategy of ["manual", "latency", "fallback"] as const) {
+      const saved = serializeWorkspace({ ...emptyWorkspace, selectionStrategy: strategy, autoFailover: true });
+      const restored = deserializeWorkspace(saved);
+      expect(restored.selectionStrategy).toBe(strategy);
+      expect(restored.autoFailover).toBe(true);
+    }
+
+    const basePayload = JSON.parse(serializeWorkspace(emptyWorkspace));
+    delete basePayload.selectionStrategy;
+
+    const legacyFailoverOff = deserializeWorkspace(JSON.stringify({ ...basePayload, autoFailover: false }));
+    expect(legacyFailoverOff.selectionStrategy).toBe("manual");
+    expect(legacyFailoverOff.autoFailover).toBe(false);
+
+    const legacyFailoverOn = deserializeWorkspace(JSON.stringify({ ...basePayload, autoFailover: true }));
+    expect(legacyFailoverOn.selectionStrategy).toBe("fallback");
+    expect(legacyFailoverOn.autoFailover).toBe(true);
+
+    const invalidStrategy = deserializeWorkspace(JSON.stringify({ ...basePayload, selectionStrategy: "turbo", autoFailover: false }));
+    expect(invalidStrategy.selectionStrategy).toBe("manual");
+  });
 });

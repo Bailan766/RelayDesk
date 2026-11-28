@@ -1,4 +1,5 @@
 import { invoke, isTauri } from "@tauri-apps/api/core";
+import type { ReactNode } from "react";
 import { Globe2, Loader2, Star } from "lucide-react";
 import { MihomoGroups } from "../MihomoGroups";
 import { TrafficDashboard, formatBytes, type useTelemetry } from "../telemetry";
@@ -67,6 +68,7 @@ export function OverviewPage({
   onSelectNode,
   onConnectNode,
   onOpenImport,
+  workbench,
 }: {
   running: boolean;
   recovering: boolean;
@@ -127,6 +129,7 @@ export function OverviewPage({
   onSelectNode: (node: NodeProfile) => void;
   onConnectNode: (node: NodeProfile) => void;
   onOpenImport: () => void;
+  workbench?: ReactNode;
 }) {
   const statusStateClass = recovering ? "is-recovering" : running ? "is-running" : "";
 
@@ -334,6 +337,8 @@ export function OverviewPage({
           </small>
         </div>
       </div>
+
+      {workbench}
 
       {runningOriginal && (
         <MihomoGroups

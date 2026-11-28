@@ -42,10 +42,15 @@ import { OverviewPage } from "./pages/OverviewPage";
 import { NodesPage } from "./pages/NodesPage";
 import { SubscriptionsPage } from "./pages/SubscriptionsPage";
 import { DiagnosticsPage } from "./pages/DiagnosticsPage";
+import { ConnectionWorkbench, type ConnectionEvent } from "./components/ConnectionWorkbench";
+import { RuleWorkflow } from "./components/RuleWorkflow";
+import { chooseFasterNode, selectionCooldownRemaining, type SelectionStrategy } from "./workbench";
 import { useWorkspace } from "./useWorkspace";
 import {
+  entryModes,
   fallbackGroups,
   nodeRegion,
+  routingModes,
   type ExitIpDetail,
   type ProxyStatus,
 } from "./utils/nodes";
@@ -64,6 +69,7 @@ import "./accessibility.css";
 import "./rules.css";
 import "./dashboard.css";
 import "./motion.css";
+import "./workbench.css";
 
 type Page = "概览" | "节点" | "订阅" | "连接" | "规则" | "诊断" | "设置";
 
@@ -97,7 +103,8 @@ function App() {
     selected,
     favorites,
     autoReconnect,
-    autoFailover,
+    autoFailover: savedAutoFailover,
+    selectionStrategy,
     proxyPort,
     entryMode: mode,
     theme,
@@ -113,6 +120,7 @@ function App() {
     ruleDefaultAction,
     nodeLatencies,
   } = work.workspace;
+  const nodeAutoFailover = selectionStrategy !== "manual";
 
   const starred = useMemo(() => new Set(favorites), [favorites]);
   const nodes = useMemo(() => subscriptions.flatMap(profile => profile.parsed.nodes), [subscriptions]);
@@ -158,6 +166,17 @@ function App() {
   const [runningOriginal, setRunningOriginal] = useState<{ id: string; name: string; content: string }>();
   const [liveRouting, setLiveRouting] = useState<RoutingMode>();
   const [appliedRulesKey, setAppliedRulesKey] = useState("");
+  const [connectionEvents, setConnectionEvents] = useState<ConnectionEvent[]>([]);
+  const [selectionMessage, setSelectionMessage] = useState("");
+  const [selectionCheckedAt, setSelectionCheckedAt] = useState<number>();
+  const lastSelectionSwitch = useRef(0);
+  const automaticSelectionBusy = useRef(false);
+  const selectionGeneration = useRef(0);
+  const testingRef = useRef(false);
+  const eventSequence = useRef(0);
+  function recordConnectionEvent(title: string, detail: string) {
+    setConnectionEvents(events => [{ id: ++eventSequence.current, time: Date.now(), title, detail }, ...events].slice(0, 12));
+  }
 
   const originalProfile = subscriptions.find(profile => profile.id === work.workspace.mihomoProfile && profile.parsed.mihomo);
   const liveOriginalProfile = runningOriginal && subscriptions.find(profile => profile.id === runningOriginal.id);
@@ -314,6 +333,7 @@ function App() {
   }
 
   function clearSession() {
+    selectionGeneration.current += 1;
     session.current = undefined;
     confirmedSession.current = null;
     setRunning(false);
@@ -327,6 +347,8 @@ function App() {
     setProxyTampered(false);
     setTrayMihomoGroup(undefined);
     setAppliedRulesKey("");
+    setSelectionMessage("");
+    setSelectionCheckedAt(undefined);
     resetDiagnostics();
   }
 
@@ -349,6 +371,9 @@ function App() {
             if (standby) {
               session.current = withSelectedOutbound(plan, standby.tag);
               setRunningNode(standby.node);
+              selectionGeneration.current += 1;
+              lastSelectionSwitch.current = Date.now();
+              recordConnectionEvent("故障回退", `内核切换到 ${standby.node.name}`);
               resetDiagnostics();
             }
           }
@@ -403,12 +428,117 @@ function App() {
   useEffect(() => {
     if (!isTauri() || !running || !work.ready) return;
     const groups = runningOriginal ? [] : fallbackGroups(session.current, subscriptions, starred, latencies);
-    void invoke("configure_failover", { enabled: autoFailover, fallbackGroups: groups })
+    const enabled = runningOriginal ? savedAutoFailover : nodeAutoFailover;
+    void invoke("configure_failover", { enabled, fallbackGroups: groups })
       .catch(() => setSettingsError("无法更新当前会话的自动换线设置"));
-  }, [autoFailover, running, runningOriginal, starred, subscriptions, work.ready]);
+  }, [nodeAutoFailover, running, runningOriginal, savedAutoFailover, starred, subscriptions, work.ready]);
 
   const preferred = nodes.find(n => n.id === selected);
   const current = running ? runningNode ?? preferred : preferred;
+
+  async function changeSelectionStrategy(value: SelectionStrategy) {
+    selectionGeneration.current += 1;
+    if (value === "latency") lastSelectionSwitch.current = 0;
+    setSelectionMessage("");
+    setSelectionCheckedAt(undefined);
+    await saveSettings(state => ({ ...state, selectionStrategy: value }));
+    recordConnectionEvent("选线策略已更新", value === "manual" ? "手动选择" : value === "latency" ? "延迟择优" : "故障回退");
+  }
+
+  const selectionContext = useRef({ running, busy, recovering, runningOriginal, current, selectionStrategy, testing, nodes, subscriptions, latencies, probeUrl });
+  selectionContext.current = { running, busy, recovering, runningOriginal, current, selectionStrategy, testing, nodes, subscriptions, latencies, probeUrl };
+  useEffect(() => {
+    if (!isTauri() || !running || runningOriginal || selectionStrategy !== "latency") return;
+    let cancelled = false;
+    let timer: number;
+    selectionGeneration.current += 1;
+    async function tick() {
+      let nextDelay = 60_000;
+      const tickGeneration = selectionGeneration.current;
+      const context = selectionContext.current;
+      const plan = session.current;
+      const active = context.current;
+      const canCommitSwitch = () => !cancelled && tickGeneration === selectionGeneration.current
+        && selectionContext.current.running && !selectionContext.current.busy && !selectionContext.current.recovering
+        && !selectionContext.current.runningOriginal
+        && selectionContext.current.selectionStrategy === "latency" && session.current === plan
+        && (!active || selectionContext.current.current?.id === active.id);
+      const canProbe = () => canCommitSwitch() && !testingRef.current && !selectionContext.current.testing;
+      try {
+        if (!canProbe() || automaticSelectionBusy.current || !plan || !active) return;
+        const cooldownLeft = selectionCooldownRemaining(Date.now(), lastSelectionSwitch.current);
+        if (cooldownLeft > 0) {
+          nextDelay = Math.min(60_000, cooldownLeft + 500);
+          return;
+        }
+        automaticSelectionBusy.current = true;
+        const source = context.subscriptions.find(profile => profile.parsed.nodes.some(node => node.id === active.id));
+        const pool = (source?.parsed.nodes ?? []).filter(node => {
+          const loaded = plan.loaded.get(node.id);
+          return loaded && loaded.revision === nodeRevision(node) && !isInfoNodeName(node.name);
+        });
+        const candidates = [active, ...pool.filter(node => node.id !== active.id)].slice(0, 12);
+        const updates: Record<string, LatencyRecord> = {};
+        for (let start = 0; start < candidates.length; start += 4) {
+          if (!canProbe()) return;
+          await Promise.all(candidates.slice(start, start + 4).map(async node => {
+            const loaded = plan.loaded.get(node.id);
+            if (!loaded) return;
+            try {
+              const ms = await invoke<number>("probe_loaded_node", { tag: loaded.tag, probeUrl: context.probeUrl, timeoutMs: 5000 });
+              updates[node.id] = { revision: nodeRevision(node), milliseconds: ms, label: `${ms} ms`, testedAt: Date.now() };
+            } catch { updates[node.id] = { revision: nodeRevision(node), label: "URL 探测失败", testedAt: Date.now() }; }
+          }));
+        }
+        if (!canProbe()) return;
+        setLatencies(previous => ({ ...previous, ...updates }));
+        const now = Date.now();
+        setSelectionCheckedAt(now);
+        const postProbeCooldown = selectionCooldownRemaining(now, lastSelectionSwitch.current);
+        if (postProbeCooldown > 0) {
+          nextDelay = Math.min(60_000, postProbeCooldown + 500);
+          return;
+        }
+        const decision = chooseFasterNode(active.id, candidates.map(node => ({ id: node.id, milliseconds: updates[node.id]?.milliseconds })), now, lastSelectionSwitch.current);
+        if (!decision) {
+          const checkedCount = Object.keys(updates).length;
+          if (updates[active.id]?.milliseconds == null) {
+            setSelectionMessage("当前线路本次探测无响应，交由内核故障检测处理。");
+          } else if (checkedCount <= 1) {
+            setSelectionMessage("当前订阅仅有一条可用线路，保持当前选择。");
+          } else {
+            setSelectionMessage(`已检查 ${checkedCount} 条同订阅线路，保持当前选择；切换需至少快 50 ms 且改善 25%。`);
+          }
+          return;
+        }
+        const loaded = plan.loaded.get(decision.id);
+        if (!loaded || !canProbe()) return;
+        await invoke("switch_proxy_node", { tag: loaded.tag });
+        if (!canCommitSwitch()) return;
+        session.current = withSelectedOutbound(plan, loaded.tag);
+        setRunningNode(loaded.node);
+        lastSelectionSwitch.current = Date.now();
+        resetDiagnostics();
+        setSelectionMessage(`已切换到 ${loaded.node.name}，快 ${decision.improvement} ms；两分钟内保持该线路。`);
+        recordConnectionEvent("延迟择优切换", `${loaded.node.name} · ${decision.milliseconds} ms`);
+        await saveSettings(state => ({
+          ...state,
+          selected: preferredNode(state.subscriptions, loaded.node.id),
+          nodeLatencies: { ...state.nodeLatencies, ...updates },
+        }));
+      } catch (error) {
+        if (!cancelled && tickGeneration === selectionGeneration.current) {
+          setSelectionMessage(typeof error === "string" ? error : "自动择优暂时失败，保留当前线路。");
+        }
+      } finally {
+        automaticSelectionBusy.current = false;
+        if (!cancelled) timer = window.setTimeout(tick, nextDelay);
+      }
+    }
+    const initialCooldown = selectionCooldownRemaining(Date.now(), lastSelectionSwitch.current);
+    timer = window.setTimeout(tick, initialCooldown > 0 ? Math.min(60_000, initialCooldown + 500) : 5000);
+    return () => { cancelled = true; selectionGeneration.current += 1; window.clearTimeout(timer); };
+  }, [running, runningOriginal, selectionStrategy]);
 
   useEffect(() => {
     if (!isTauri() || !work.ready) return;
@@ -597,7 +727,7 @@ function App() {
     } catch (e) {
       if (epoch !== diagnosticsEpoch.current) return;
       const loaded = session.current?.loaded;
-      if (automatic && runningOriginal && routingMode !== "direct") {
+      if (automatic && runningOriginal && savedAutoFailover && routingMode !== "direct") {
         setCheckResult("当前 Mihomo 出口无响应，正在自动测速并切线…");
         try {
           type MGroup = { name: string; kind: string; selected: string; choices: string[]; manual: boolean };
@@ -631,6 +761,7 @@ function App() {
               const verifiedMs = await invoke<number>("check_connection", { port: targetPort, probeUrl });
               if (epoch === diagnosticsEpoch.current) {
                 setCheckResult(`已自动在「${primary.name}」切至「${bestChoice}」· ${verifiedMs} ms`);
+                recordConnectionEvent("自动抢救切线", `${primary.name} → ${bestChoice} · ${verifiedMs} ms`);
               }
               return;
             }
@@ -641,7 +772,7 @@ function App() {
         }
         return;
       }
-      if (automatic && !runningOriginal && routingMode !== "direct" && loaded && loaded.size > 1) {
+      if (automatic && !runningOriginal && nodeAutoFailover && routingMode !== "direct" && loaded && loaded.size > 1) {
         setCheckResult("当前节点无响应，正在自动匹配可用节点…");
         const candidates = Array.from(loaded.values())
           .filter(entry => entry.tag !== "node-0")
@@ -675,8 +806,11 @@ function App() {
         if (best) {
           try {
             await invoke("switch_proxy_node", { tag: best.entry.tag });
-            session.current = withSelectedOutbound(session.current!, best.entry.tag);
+            if (epoch !== diagnosticsEpoch.current || !session.current) return;
+            session.current = withSelectedOutbound(session.current, best.entry.tag);
             setRunningNode(best.entry.node);
+            selectionGeneration.current += 1;
+            lastSelectionSwitch.current = Date.now();
             const rev = nodeRevision(best.entry.node);
             const record: LatencyRecord = { revision: rev, label: `${best.ms} ms`, milliseconds: best.ms, testedAt: Date.now() };
             setLatencies(prev => ({ ...prev, [best.entry.node.id]: record }));
@@ -688,6 +822,7 @@ function App() {
             const verifiedMs = await invoke<number>("check_connection", { port: targetPort, probeUrl });
             if (epoch === diagnosticsEpoch.current) {
               setCheckResult(`已自动切至「${best.entry.node.name}」· ${verifiedMs} ms`);
+              recordConnectionEvent("自动抢救切线", `${best.entry.node.name} · ${verifiedMs} ms`);
             }
             return;
           } catch { /* fall through to failure display */ }
@@ -720,7 +855,7 @@ function App() {
       mode,
       routingMode,
       autoReconnect,
-      autoFailover,
+      autoFailover: nodeAutoFailover,
       fallbackGroups: fallbackGroups(plan, subscriptions, starred, latencies),
       allowLan,
       bypass: systemProxyBypass,
@@ -739,6 +874,7 @@ function App() {
         await invoke("set_routing_mode", { mode: value });
         setLiveRouting(value);
         resetDiagnostics();
+        recordConnectionEvent("切换路由模式", `${routingModes.find(item => item.value === value)?.label ?? value}模式`);
       }
       const targetOriginalId = running ? runningOriginal?.id : originalProfile?.id;
       await saveSettings(state =>
@@ -769,6 +905,7 @@ function App() {
     const previous = session.current;
     if (running && !runningOriginal && port && previous) {
       if (isSelected(node)) return;
+      selectionGeneration.current += 1;
       setBusy(true);
       setConnectionError("");
       resetDiagnostics();
@@ -778,6 +915,9 @@ function App() {
           await invoke("switch_proxy_node", { tag: loaded.tag });
           session.current = withSelectedOutbound(previous, loaded.tag);
           setRunningNode(node);
+          lastSelectionSwitch.current = Date.now();
+          if (selectionStrategy === "latency") setSelectionMessage("手动选择后暂停延迟择优两分钟。");
+          recordConnectionEvent("手动切换线路", node.name);
           await remember();
           void checkProxy(port, true);
           return;
@@ -789,6 +929,9 @@ function App() {
           await startProxy(next);
           session.current = next;
           setRunningNode(node);
+          lastSelectionSwitch.current = Date.now();
+          if (selectionStrategy === "latency") setSelectionMessage("手动选择后暂停延迟择优两分钟。");
+          recordConnectionEvent("线路已重新连接", node.name);
           setRunning(true);
           setAppliedRulesKey(currentRulesKey);
           await remember();
@@ -810,6 +953,7 @@ function App() {
       return;
     }
 
+    selectionGeneration.current += 1;
     setBusy(true);
     setConnectionError("");
     resetDiagnostics();
@@ -827,7 +971,7 @@ function App() {
         mode,
         routingMode: work.workspace.routingMode,
         autoReconnect,
-        autoFailover,
+        autoFailover: nodeAutoFailover,
         fallbackGroups: fallbackGroups(next, subscriptions, starred, latencies),
         allowLan,
         bypass: systemProxyBypass,
@@ -837,6 +981,9 @@ function App() {
       });
       session.current = next;
       setRunningNode(node);
+      lastSelectionSwitch.current = Date.now();
+      if (selectionStrategy === "latency") setSelectionMessage("手动选择后暂停延迟择优两分钟。");
+      recordConnectionEvent("连接线路", node.name);
       setLiveRouting(work.workspace.routingMode);
       setAppliedRulesKey(currentRulesKey);
       setPort(localPort);
@@ -889,7 +1036,7 @@ function App() {
         mode,
         routingMode: originalMode,
         autoReconnect,
-        autoFailover,
+        autoFailover: savedAutoFailover,
         selections: profile.mihomoSelections,
         allowLan,
         bypass: systemProxyBypass,
@@ -902,6 +1049,7 @@ function App() {
       setAppliedRulesKey(currentRulesKey);
       setPort(localPort);
       setRunning(true);
+      recordConnectionEvent("切换 Mihomo 原配置", profile.name);
       setPage("概览");
       void checkProxy(localPort, true);
     } catch (e) {
@@ -919,8 +1067,10 @@ function App() {
       return;
     }
     if (!fallbackNode) {
+      const stoppedName = runningOriginal?.name || "切回节点模式";
       await invoke("stop_proxy");
       clearSession();
+      recordConnectionEvent("断开连接", stoppedName);
       await saveSettings(state => ({ ...state, mihomoProfile: undefined }));
       return;
     }
@@ -934,10 +1084,12 @@ function App() {
       return {};
     }
     cancelTesting.current = false;
+    testingRef.current = true;
     setTesting(true);
     setConnectionError("");
     const queue = items.filter(node => !unavailableNodes.get(node.id));
     if (!queue.length) {
+      testingRef.current = false;
       setTesting(false);
       return {};
     }
@@ -1050,6 +1202,7 @@ function App() {
       probeBatch.current = undefined;
       if (batch) await invoke("cancel_probe_batch", { batch }).catch(() => {});
       setProbeProgress(undefined);
+      testingRef.current = false;
       setTesting(false);
     }
     return updates;
@@ -1116,7 +1269,7 @@ function App() {
     }
   }
 
-  async function applyOriginalUpdate(overrideOverride?: MihomoOverride) {
+  async function applyOriginalUpdate(overrideOverride?: MihomoOverride, options?: { rethrow?: boolean }) {
     const next = liveOriginalProfile;
     if (busy || recovering || !runningOriginal || !next?.parsed.mihomo) return;
     setBusy(true);
@@ -1129,8 +1282,12 @@ function App() {
       setRunningOriginal({ id: next.id, name: next.name, content: next.content });
       setAppliedRulesKey(JSON.stringify({ rules, ruleDefaultAction, ruleSets, mihomoOverride: usedOverride }));
       resetDiagnostics();
+      recordConnectionEvent("规则已应用", "Mihomo 原配置已热重载");
+      return port;
     } catch (failure) {
-      setConnectionError(typeof failure === "string" ? failure : "配置更新失败");
+      const message = typeof failure === "string" ? failure : failure instanceof Error ? failure.message : "配置更新失败";
+      setConnectionError(message);
+      if (options?.rethrow) throw new Error(message);
     } finally {
       setBusy(false);
     }
@@ -1151,7 +1308,7 @@ function App() {
         mode: targetMode,
         routingMode: originalMode,
         autoReconnect,
-        autoFailover,
+        autoFailover: savedAutoFailover,
         selections: originalProfile.mihomoSelections,
         allowLan,
         bypass: systemProxyBypass,
@@ -1162,6 +1319,7 @@ function App() {
       setRunningOriginal({ id: originalProfile.id, name: originalProfile.name, content: originalProfile.content });
       setLiveRouting(originalMode);
       setAppliedRulesKey(currentRulesKey);
+      recordConnectionEvent("连接 Mihomo 原配置", originalProfile.name);
     } else if (preferred) {
       const next = await prepareSession(preferred, localPort);
       await invoke("start_proxy", {
@@ -1169,7 +1327,7 @@ function App() {
         mode: targetMode,
         routingMode,
         autoReconnect,
-        autoFailover,
+        autoFailover: nodeAutoFailover,
         fallbackGroups: fallbackGroups(next, subscriptions, starred, latencies),
         allowLan,
         bypass: systemProxyBypass,
@@ -1181,6 +1339,7 @@ function App() {
       setRunningNode(preferred);
       setLiveRouting(routingMode);
       setAppliedRulesKey(currentRulesKey);
+      recordConnectionEvent("连接线路", preferred.name);
     }
     setPort(localPort);
     setRunning(true);
@@ -1198,6 +1357,7 @@ function App() {
       await invoke("stop_proxy");
       clearSession();
       await startActiveWithEntry(nextEntry);
+      recordConnectionEvent("切换接管方式", entryModes.find(item => item.value === nextEntry)?.label ?? nextEntry);
     } catch (e) {
       clearSession();
       setConnectionError(typeof e === "string" ? e : e instanceof Error ? e.message : "切换接管模式失败");
@@ -1214,8 +1374,10 @@ function App() {
     try {
       if (!isTauri()) throw new Error("请在桌面应用中连接");
       if (running) {
+        const stoppedName = runningOriginal?.name || runningNode?.name || "代理会话已停止";
         await invoke("stop_proxy");
         clearSession();
+        recordConnectionEvent("断开连接", stoppedName);
       } else {
         await startActiveWithEntry();
       }
@@ -1226,28 +1388,68 @@ function App() {
     }
   }
 
-  async function reconnectNodeSession() {
-    if (!running || runningOriginal || !current) return;
+  async function reconnectNodeSession(options?: { skipAutoCheck?: boolean; rethrow?: boolean }) {
+    if (busy || recovering || !running || runningOriginal || !current) return;
     setBusy(true);
     setConnectionError("");
     resetDiagnostics();
+    selectionGeneration.current += 1;
     try {
-      await invoke("stop_proxy");
       const localPort = proxyPort ?? (await invoke<number>("allocate_stable_port"));
       const next = await prepareSession(current, localPort);
-      await startProxy(next);
+      const previous = session.current;
+      confirmedSession.current = null;
+      await invoke("stop_proxy");
+      try {
+        await startProxy(next);
+      } catch (failure) {
+        if (previous) {
+          try {
+            await startProxy(previous);
+            session.current = previous;
+            setRunning(true);
+          } catch {
+            clearSession();
+          }
+        } else {
+          clearSession();
+        }
+        throw failure;
+      }
       session.current = next;
       setRunningNode(current);
       setLiveRouting(routingMode);
       setAppliedRulesKey(currentRulesKey);
       setPort(localPort);
       setRunning(true);
-      void checkProxy(localPort, true);
+      if (!options?.skipAutoCheck) void checkProxy(localPort, true);
+      recordConnectionEvent("规则已应用", "节点配置已校验并重新连接");
+      return localPort;
     } catch (e) {
-      clearSession();
-      setConnectionError(typeof e === "string" ? e : e instanceof Error ? e.message : "重连失败");
+      const message = typeof e === "string" ? e : e instanceof Error ? e.message : "重连失败";
+      setConnectionError(message);
+      if (options?.rethrow) throw new Error(message);
     } finally {
       setBusy(false);
+    }
+  }
+
+  async function applyAndVerifyRules(): Promise<number> {
+    if (!isTauri() || !running || busy || recovering) throw new Error("请先连接代理，等待当前操作完成。");
+    const appliedPort = runningOriginal
+      ? await applyOriginalUpdate(undefined, { rethrow: true })
+      : await reconnectNodeSession({ skipAutoCheck: true, rethrow: true });
+    if (!appliedPort) throw new Error("配置未成功应用，请检查连接错误信息。");
+    const epoch = diagnosticsEpoch.current;
+    try {
+      const ms = await invoke<number>("check_connection", { port: appliedPort, probeUrl });
+      if (epoch === diagnosticsEpoch.current) setCheckResult(`规则应用后连通性验证成功 · ${ms} ms`);
+      recordConnectionEvent("规则应用后验证成功", `当前代理 ${ms} ms；逐条规则请查看实际连接`);
+      return ms;
+    } catch (error) {
+      const reason = typeof error === "string" ? error : "请检查网络";
+      if (epoch === diagnosticsEpoch.current) setCheckResult(`规则应用后连通性未通过：${reason}`);
+      throw new Error(`配置已应用，连通性验证未通过：${reason}`);
     }
   }
 
@@ -1466,7 +1668,7 @@ function App() {
 
         <main>
           <div className="title">
-            <h1>{page}</h1>
+            <h1>{page === "概览" ? "连接工作台" : page === "节点" ? "线路与策略" : page === "规则" ? "分流工作台" : page}</h1>
             <div className="title-actions">
               {["概览", "节点", "订阅"].includes(page) && (
                 <button className="btn primary" disabled={!work.ready} onClick={() => setDialog(true)}>
@@ -1552,6 +1754,24 @@ function App() {
                 onSelectNode={node => void selectNode(node)}
                 onConnectNode={node => void connectNode(node)}
                 onOpenImport={() => setDialog(true)}
+                workbench={
+                  <ConnectionWorkbench
+                    name={originalName || current?.name}
+                    running={running}
+                    recovering={recovering}
+                    mode={mode}
+                    routingMode={routingMode}
+                    strategy={selectionStrategy}
+                    original={!!originalName}
+                    busy={busy}
+                    selectionMessage={selectionMessage}
+                    selectionCheckedAt={selectionCheckedAt}
+                    events={connectionEvents}
+                    onStrategy={value => void changeSelectionStrategy(value)}
+                    onNodes={() => setPage("节点")}
+                    onRules={() => setPage("规则")}
+                  />
+                }
               />
             )}
 
@@ -1696,7 +1916,12 @@ function App() {
               />
             )}
 
-            {page === "规则" && (
+            {page === "规则" && (<>
+              {connectionError && <div className="notice is-error" role="alert" style={{ marginBottom: 14 }}>{connectionError}</div>}
+              <RuleWorkflow appliedKey={appliedRulesKey} next={{ rules, ruleDefaultAction, ruleSets, mihomoOverride }}
+                running={running} busy={busy || recovering} isMihomo={running ? !!runningOriginal : !!originalProfile}
+                targets={ruleTargets} observedTargets={telemetry.snapshot?.connections.map(connection => connection.metadata.host || connection.metadata.destinationIP || '').filter(Boolean) ?? []}
+                onApply={applyAndVerifyRules} onConnections={() => setPage("连接")} />
               <RulesEditor
                 rules={rules}
                 ruleSets={ruleSets}
@@ -1704,13 +1929,15 @@ function App() {
                 defaultAction={ruleDefaultAction}
                 dirtyWhileRunning={rulesDirtyWhileRunning}
                 running={running}
-                isMihomo={!!runningOriginal || !!originalProfile}
+                busy={busy || recovering}
+                hideDirtyBanner
+                isMihomo={running ? !!runningOriginal : !!originalProfile}
                 onDefaultAction={action => void saveSettings(state => ({ ...state, ruleDefaultAction: action }))}
                 onChange={edit => void saveSettings(state => ({ ...state, rules: edit(state.rules) }))}
                 onChangeRuleSets={edit => void saveSettings(state => ({ ...state, ruleSets: edit(state.ruleSets) }))}
-                onApplyReconnect={() => void (runningOriginal ? applyOriginalUpdate() : reconnectNodeSession())}
+                onApplyReconnect={() => void applyAndVerifyRules().catch(error => setConnectionError(error instanceof Error ? error.message : String(error)))}
               />
-            )}
+            </>)}
 
             {page === "诊断" && (
               <DiagnosticsPage

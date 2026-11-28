@@ -1,4 +1,5 @@
 import { isTauri } from "@tauri-apps/api/core";
+import { useEffect, useRef, useState } from "react";
 import { Globe2, LayoutGrid, LayoutList, Loader2, Search, Star, Zap } from "lucide-react";
 import { MihomoGroups } from "../MihomoGroups";
 import type { NodeProfile } from "../subscription";
@@ -116,6 +117,23 @@ export function NodesPage({
   onShowDetail: (node: NodeProfile) => void;
   onToggleFavorite: (id: string) => void;
 }) {
+  const [inspectedId, setInspectedId] = useState<string>();
+  const inspectorRef = useRef<HTMLElement>(null);
+  const inspected = nodes.find(node => node.id === inspectedId);
+  const inspectedInFiltered = inspected ? filtered.some(node => node.id === inspected.id) : true;
+  const supportedCount = filtered.filter(node => !unavailableNodes.get(node.id)).length;
+  const measuredCount = filtered.filter(node => probe(node)?.milliseconds != null).length;
+  const hasActiveFilters = Boolean(
+    search.trim() || activeFilter || protocolFilter || regionFilter || onlyFavorites || onlySupported,
+  );
+  const toggleInspect = (id: string) => setInspectedId(prev => (prev === id ? undefined : id));
+  useEffect(() => {
+    if (!inspectedId || typeof window === "undefined") return;
+    if (window.matchMedia("(max-width: 1150px)").matches) {
+      const reduced = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+      inspectorRef.current?.scrollIntoView({ behavior: reduced ? "auto" : "smooth", block: "nearest" });
+    }
+  }, [inspectedId]);
   const renderNodeItem = (n: NodeProfile) => {
     const reason = unavailableNodes.get(n.id);
     const p = probe(n);
@@ -126,7 +144,7 @@ export function NodesPage({
     if (nodeView === "list") {
       return (
         <div
-          className={`node-list-row ${active ? "selected" : ""} ${reason ? "is-unavailable" : ""}`}
+          className={`node-list-row ${active ? "selected" : ""} ${reason ? "is-unavailable" : ""} ${inspectedId === n.id ? "is-inspected" : ""}`}
           key={n.id}
           onDoubleClick={() => { if (!reason) onConnectNode(n); }}
         >
@@ -170,7 +188,7 @@ export function NodesPage({
                 )}
               </>
             )}
-            <button type="button" className="link" onClick={() => onShowDetail(n)}>详情</button>
+            <button type="button" className="link" aria-expanded={inspectedId === n.id} onClick={() => toggleInspect(n.id)}>检查线路</button>
             <button
               type="button"
               className="link node-favorite"
@@ -187,7 +205,7 @@ export function NodesPage({
 
     return (
       <div
-        className={`node-card ${active ? "selected" : ""} ${reason ? "is-unavailable" : ""}`}
+        className={`node-card ${active ? "selected" : ""} ${reason ? "is-unavailable" : ""} ${inspectedId === n.id ? "is-inspected" : ""}`}
         key={n.id}
         onDoubleClick={() => { if (!reason) onConnectNode(n); }}
       >
@@ -231,7 +249,7 @@ export function NodesPage({
                 )}
               </>
             )}
-            <button type="button" className="link" onClick={() => onShowDetail(n)}>详情</button>
+            <button type="button" className="link" aria-expanded={inspectedId === n.id} onClick={() => toggleInspect(n.id)}>检查线路</button>
           </div>
           <button
             type="button"
@@ -283,6 +301,9 @@ export function NodesPage({
           />
         ) : (
           <>
+            <div className="nodes-workspace-head"><div><h2>选择下一条线路</h2><p>比较延迟与来源，检查配置要求后再连接。</p></div>
+              <button className="mini-btn" type="button" disabled={!hasActiveFilters} onClick={() => { setOnlyFavorites(false); setOnlySupported(false); setRegionFilter(''); setProtocolFilter(''); setSubscriptionFilter(''); setSearch(''); }}>重置筛选</button>
+            </div>
             <div className="toolbar">
               <label className="search">
                 <Search size={15} />
@@ -410,6 +431,9 @@ export function NodesPage({
               </div>
             ) : null}
 
+            <p className="node-view-summary" role="status">当前筛选 {filtered.length} 条 · 配置兼容 {supportedCount} 条 · 有延迟记录 {measuredCount} 条。配置兼容不代表已连通。</p>
+            <div className={`nodes-master-detail ${inspected ? 'has-inspector' : ''}`}>
+            <div>
             {!filtered.length ? (
               <div className="empty">
                 {nodes.length ? "没有符合筛选条件的节点" : "还没有节点，点击右上角「导入订阅」。"}
@@ -443,6 +467,29 @@ export function NodesPage({
                 {filtered.map(renderNodeItem)}
               </div>
             )}
+            </div>
+            {inspected && <section ref={inspectorRef} className="node-inspector" aria-label="线路检查">
+              <div className="panel-head"><span className="muted">线路检查</span><button type="button" className="link" onClick={() => setInspectedId(undefined)}>关闭</button></div>
+              <h3>{inspected.name}</h3>
+              <div className="inspector-tags">
+                <span className="tag">{nodeRegion(inspected.name)} · {inspected.protocol.toUpperCase()}</span>
+                {!inspectedInFiltered && <span className="tag is-warn">不在当前筛选结果中</span>}
+              </div>
+              <dl>
+                <div><dt>订阅来源</dt><dd>{nodeSubName.get(inspected.id) ?? '本地导入'}</dd></div>
+                <div><dt>服务器</dt><dd>{inspected.server}:{inspected.port}</dd></div>
+                <div><dt>传输</dt><dd>{inspected.transport} / {inspected.security}</dd></div>
+                <div><dt>延迟记录</dt><dd>{probe(inspected)?.label ?? '尚未测速'}</dd></div>
+                <div><dt>记录时间</dt><dd>{probe(inspected)?.testedAt ? new Date(probe(inspected)!.testedAt!).toLocaleString() : '—'}</dd></div>
+                <div><dt>兼容状态</dt><dd>{unavailableNodes.get(inspected.id) || '可以生成内核配置'}</dd></div>
+              </dl>
+              <div className="inspector-actions">
+                <button className="mini-btn is-primary" type="button" disabled={busy || recovering || (isSelected(inspected) && running) || !!unavailableNodes.get(inspected.id) || !isTauri()} onClick={() => onConnectNode(inspected)}>{isSelected(inspected) && running ? '使用中' : running ? '切换到此线路' : '连接此线路'}</button>
+                <button className="mini-btn" type="button" disabled={testing || !isTauri() || !!unavailableNodes.get(inspected.id)} onClick={() => onTestNodes([inspected])}>测延迟</button>
+                <button className="link" type="button" onClick={() => onShowDetail(inspected)}>完整参数</button>
+              </div><p className="rule-hint">延迟是指定目标的单次测量；连接后的实际去向可在「连接」页确认。</p>
+            </section>}
+            </div>
             <p className="rule-hint" style={{ marginTop: 12 }}>
               双击节点可连接或切换。
             </p>
