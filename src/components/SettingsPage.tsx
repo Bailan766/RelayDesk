@@ -108,6 +108,7 @@ export function SettingsPage({
   const [repoCopied, setRepoCopied] = useState(false);
   const [exportPassword, setExportPassword] = useState("");
   const [pendingEncryptedImport, setPendingEncryptedImport] = useState<{ name: string; raw: string }>();
+  const [restorePreview, setRestorePreview] = useState<Workspace>();
   const [importPassword, setImportPassword] = useState("");
   const [cryptoBusy, setCryptoBusy] = useState(false);
   const [error, setError] = useState("");
@@ -163,6 +164,20 @@ export function SettingsPage({
       <SchemesPanel workspace={workspace} disabled={!ready || busy} onSave={onSave} onSwitch={onSwitchScheme} />
       {feedback && <div className="notice" role="status">{feedback}</div>}
       {error && <div className="notice is-error" role="alert">{error}</div>}
+      {restorePreview && <section className="panel" aria-label="备份恢复预览">
+        <h2>恢复预览</h2><p>{restorePreview.subscriptions.length} 份订阅 · {restorePreview.rules.length} 条规则 · {restorePreview.schemes.length} 个方案。迁移检查已通过。</p>
+        <p className="rule-hint">确认前保留当前数据；恢复前自动保存一份 DPAPI 加密工作区副本。</p>
+        <button className="mini-btn is-primary" disabled={busy || running || cryptoBusy} onClick={async () => {
+          setCryptoBusy(true); setError('');
+          try {
+            const recoveryPath = isTauri() ? await invoke<string | null>('snapshot_workspace') : null;
+            await onSave(() => restorePreview);
+            setRestorePreview(undefined); setFeedback(`已恢复备份${recoveryPath ? `；原工作区保存在 ${recoveryPath}` : ''}`);
+          } catch (failure) { setError(failure instanceof Error ? failure.message : String(failure)); }
+          finally { setCryptoBusy(false); }
+        }}>确认恢复</button>
+        <button className="mini-btn" disabled={cryptoBusy} onClick={() => setRestorePreview(undefined)}>取消</button>
+      </section>}
 
       <section className="panel">
         <div className="panel-head"><h2>外观与启动</h2></div>
@@ -669,10 +684,10 @@ export function SettingsPage({
                       throw new Error("备份文件不是有效的 RelayDesk 工作区 JSON");
                     }
                     const restored = deserializeWorkspace(text);
-                    await onSave(() => restored);
+                    setRestorePreview(restored);
                     setPendingEncryptedImport(undefined);
                     setError("");
-                    setFeedback(`已恢复备份（含 ${restored.subscriptions.length} 份订阅与 ${restored.rules.length} 条规则）`);
+                    setFeedback('备份已读取，请检查恢复预览后确认');
                   } catch (failure) {
                     setError(failure instanceof Error ? failure.message : "导入备份失败，请确认文件格式");
                   }
@@ -698,10 +713,10 @@ export function SettingsPage({
                   try {
                     const plain = await decryptBackup(pendingEncryptedImport.raw, importPassword);
                     const restored = deserializeWorkspace(plain);
-                    await onSave(() => restored);
+                    setRestorePreview(restored);
                     setPendingEncryptedImport(undefined);
                     setImportPassword("");
-                    setFeedback(`已解密并恢复备份（含 ${restored.subscriptions.length} 份订阅与 ${restored.rules.length} 条规则）`);
+                    setFeedback('解密与迁移检查通过，请检查恢复预览后确认');
                   } catch (failure) {
                     setError(failure instanceof Error ? failure.message : "解密备份失败");
                   } finally {

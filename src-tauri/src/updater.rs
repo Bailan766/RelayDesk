@@ -46,6 +46,8 @@ pub struct UpdaterState {
     cancelled: AtomicBool,
     cancel_notify: Notify,
     last_downloaded_path: Mutex<Option<PathBuf>>,
+    task_id: Mutex<String>,
+    can_cancel: AtomicBool,
 }
 
 impl UpdaterState {
@@ -54,6 +56,8 @@ impl UpdaterState {
             return Err("已有更新任务正在进行中".into());
         }
         self.cancelled.store(false, Ordering::Release);
+        self.can_cancel.store(true, Ordering::Release);
+        *self.task_id.lock().map_err(|_| "更新任务不可用")? = uuid::Uuid::new_v4().to_string();
         Ok(UpdateRunGuard(self))
     }
 
@@ -195,6 +199,8 @@ pub struct AppUpdateInfo {
 #[derive(Clone, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct UpdateDownloadProgress {
+    task_id: String,
+    can_cancel: bool,
     downloaded: u64,
     total: Option<u64>,
     speed_bps: u64,
@@ -656,6 +662,16 @@ fn emit_progress(
     let _ = app.emit(
         "update-download-progress",
         UpdateDownloadProgress {
+            task_id: app
+                .state::<UpdaterState>()
+                .task_id
+                .lock()
+                .map(|s| s.clone())
+                .unwrap_or_default(),
+            can_cancel: app
+                .state::<UpdaterState>()
+                .can_cancel
+                .load(Ordering::Acquire),
             downloaded,
             total,
             speed_bps,
@@ -847,6 +863,9 @@ pub fn open_release_page(url: String) -> Result<(), String> {
 
 #[tauri::command]
 pub fn cancel_app_update(updater_state: tauri::State<'_, UpdaterState>) -> Result<(), String> {
+    if !updater_state.can_cancel.load(Ordering::Acquire) {
+        return Err("安装交接已经开始，当前阶段不能取消".into());
+    }
     updater_state.cancel();
     Ok(())
 }
@@ -1361,6 +1380,10 @@ pub async fn download_and_install_update(
         return Err("已取消更新下载".into());
     }
 
+    updater_state.can_cancel.store(false, Ordering::Release);
+    if updater_state.is_cancelled() {
+        return Err("已取消更新，尚未开始安装".into());
+    }
     emit_progress(
         &app,
         final_bytes,

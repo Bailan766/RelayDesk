@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { syncSchemes } from './schemes';
 import {
   deserializeWorkspace, emptyWorkspace, preferredNode, receiveSubscription, replaceSubscription,
   serializeWorkspace, subscriptionRefreshDue,
@@ -19,7 +20,7 @@ describe("encrypted workspace data", () => {
     const saved = serializeWorkspace(settings);
     const restored = deserializeWorkspace(saved);
     expect(saved).not.toContain('"parsed"');
-    expect(restored).toEqual(settings);
+    expect(restored).toEqual(syncSchemes(settings));
     expect(restored.subscriptions[0].parsed.nodes[1].id).toBe(restored.selected);
   });
 
@@ -138,7 +139,7 @@ describe("encrypted workspace data", () => {
       },
     };
     const restored = deserializeWorkspace(serializeWorkspace(configured));
-    expect(restored).toEqual(configured);
+    expect(restored).toEqual(syncSchemes(configured));
     expect(restored.subscriptions[0].request.allowHttp).toBe(true);
 
     const reordered = receiveSubscription([backup, primary].join("\n"), source, null, profile);

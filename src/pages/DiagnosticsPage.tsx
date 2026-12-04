@@ -1,3 +1,5 @@
+import { DiagnosticRun } from "../components/DiagnosticRun";
+import { useRef } from "react";
 import { useEffect, useState } from "react";
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import { Loader2, Search, Trash2 } from "lucide-react";
@@ -51,6 +53,9 @@ function sourceBadge(source: string): { label: string; cls: string } {
 
 function DnsMonitorPanel({ running, recovering }: { running: boolean; recovering: boolean }) {
   const [domainInput, setDomainInput] = useState("api.openai.com");
+  const [upstream, setUpstream] = useState("https://1.1.1.1/dns-query");
+  const probeEpoch = useRef(0);
+  useEffect(() => { probeEpoch.current++; setReport(undefined); setProbing(false); }, [running, recovering]);
   const [qtype, setQtype] = useState<"A" | "AAAA">("A");
   const [probing, setProbing] = useState(false);
   const [probeError, setProbeError] = useState("");
@@ -84,18 +89,19 @@ function DnsMonitorPanel({ running, recovering }: { running: boolean; recovering
 
   async function runProbe() {
     if (!isTauri() || probing) return;
+    const epoch = ++probeEpoch.current;
     setProbing(true);
     setProbeError("");
     try {
       const result = await invoke<DnsProbeReport>("probe_dns_resolution", {
         domain: domainInput,
-        qtype,
+        qtype, upstream,
       });
-      setReport(result);
+      if (epoch === probeEpoch.current) setReport(result);
     } catch (e) {
-      setProbeError(typeof e === "string" ? e : "DNS 对比查询失败");
+      if (epoch === probeEpoch.current) setProbeError(typeof e === "string" ? e : "DNS 对比查询失败");
     } finally {
-      setProbing(false);
+      if (epoch === probeEpoch.current) setProbing(false);
     }
   }
 
@@ -125,6 +131,7 @@ function DnsMonitorPanel({ running, recovering }: { running: boolean; recovering
             onChange={e => setDomainInput(e.target.value)}
             placeholder="输入域名，例如 api.openai.com / www.baidu.com"
           />
+          <input aria-label="指定 DNS 上游" type="url" value={upstream} onChange={e => setUpstream(e.target.value)} placeholder="HTTPS DNS JSON 上游" />
           <select aria-label="记录类型" value={qtype} onChange={e => setQtype(e.target.value as "A" | "AAAA")}>
             <option value="A">A (IPv4)</option>
             <option value="AAAA">AAAA (IPv6)</option>
@@ -163,13 +170,13 @@ function DnsMonitorPanel({ running, recovering }: { running: boolean; recovering
                   <strong style={{ fontSize: 13, wordBreak: "break-all" }}>
                     {report.coreInternal.ok ? report.coreInternal.answers.join(", ") : report.coreInternal.error || "无记录"}
                   </strong>
-                  <small>内核策略规则上游实际解析结果</small>
+                  <small>内核 /dns/query 接口实际返回；不代表其他查询使用相同策略</small>
                 </div>
               )}
-
+              {!report.coreInternal && <div className="stat-card"><span>内核解析结果</span><strong>未知</strong><small>本次内核未提供可查询的 DNS 接口</small></div>}
               <div className="stat-card">
                 <div className="stat-card-head">
-                  <span>远程 DoH 对照 (1.1.1.1)</span>
+                  <span>指定上游 DoH 对照</span>
                   <span className="tag is-good">{report.remoteDoh.latencyMs} ms</span>
                 </div>
                 <strong style={{ fontSize: 13, wordBreak: "break-all" }}>
@@ -308,6 +315,7 @@ export function DiagnosticsPage({
       <div className="tab-view" key={diagTab}>
         {diagTab === "checks" && (
           <>
+            <DiagnosticRun />
             <DownloadCheck key={diagnosticsVersion} port={running && !recovering ? port : undefined} disabled={busy} />
             <WebsiteChecks key={`site-${diagnosticsVersion}`} port={running && !recovering ? port : undefined} disabled={busy} />
             <section className="panel" style={{ marginTop: 16 }}>

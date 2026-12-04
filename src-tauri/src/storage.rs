@@ -144,6 +144,22 @@ pub fn save_subscription(app: tauri::AppHandle, data: String) -> Result<(), Stri
 }
 
 #[tauri::command]
+pub fn snapshot_workspace(app: tauri::AppHandle) -> Result<Option<String>, String> {
+    let Some(data) = load_from(&database(&app)?)? else {
+        return Ok(None);
+    };
+    let directory = app
+        .path()
+        .app_data_dir()
+        .map_err(|_| "无法定位备份目录")?
+        .join("workspace-recovery");
+    fs::create_dir_all(&directory).map_err(|_| "无法创建备份目录")?;
+    let path = directory.join(format!("{}.dpapi", uuid::Uuid::new_v4()));
+    fs::write(&path, transform(data.as_bytes(), true)?).map_err(|_| "无法保存恢复前工作区")?;
+    Ok(Some(path.to_string_lossy().into_owned()))
+}
+
+#[tauri::command]
 pub fn load_subscription(app: tauri::AppHandle) -> Result<Option<String>, String> {
     load_from(&database(&app)?)
 }

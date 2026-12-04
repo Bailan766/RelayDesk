@@ -145,14 +145,14 @@ export function useAppUpdater(): AppUpdaterController {
   );
 
   const cancelUpdate = useCallback(async () => {
-    if (!isTauri() || !installingRef.current) return;
+    if (!isTauri() || !installingRef.current || progress?.canCancel === false) return;
     setCancelling(true);
     try {
       await invoke("cancel_app_update");
     } catch {
       setCancelling(false);
     }
-  }, []);
+  }, [progress?.canCancel]);
 
   const openDownloadedUpdate = useCallback(async () => {
     if (!isTauri()) return;

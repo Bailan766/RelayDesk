@@ -25,6 +25,8 @@ export type UpdateDownloadStage =
   | "installing";
 
 export type UpdateDownloadProgress = {
+  taskId?: string;
+  canCancel?: boolean;
   downloaded: number;
   total?: number | null;
   speedBps?: number;

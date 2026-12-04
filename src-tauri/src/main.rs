@@ -10,6 +10,7 @@ use std::{
 };
 use tauri::{Emitter, Manager};
 mod connection_state;
+mod diagnostics;
 mod failover;
 mod hotkeys;
 mod logs;
@@ -381,9 +382,21 @@ struct DnsProbeReport {
 #[tauri::command]
 async fn probe_dns_resolution(
     domain: String,
+    upstream: Option<String>,
     qtype: Option<String>,
     state: tauri::State<'_, ProxyState>,
 ) -> Result<DnsProbeReport, String> {
+    let upstream = upstream.unwrap_or_else(|| "https://1.1.1.1/dns-query".into());
+    let upstream_url = url::Url::parse(&upstream).map_err(|_| "DoH 地址无效")?;
+    if upstream_url.scheme() != "https"
+        || !upstream_url.username().is_empty()
+        || upstream_url.password().is_some()
+    {
+        return Err("需要不含认证信息的 HTTPS DoH 地址".into());
+    }
+    let measurement_session = state
+        .live()?
+        .map(|a| (a.id, a.generation, a.route_revision));
     let normalized = domain.trim().trim_end_matches('.').to_ascii_lowercase();
     if normalized.is_empty()
         || normalized.len() > 253
@@ -459,7 +472,7 @@ async fn probe_dns_resolution(
                         }
                     })
                     .collect();
-                let chosen = if matching.is_empty() { all } else { matching };
+                let chosen = matching;
                 let is_fake_ip = chosen.iter().copied().any(telemetry::is_fake_ip_addr);
                 DnsProbeBranch {
                     ok: !chosen.is_empty(),
@@ -564,7 +577,7 @@ async fn probe_dns_resolution(
             }
         };
         let resp = match client
-            .get("https://1.1.1.1/dns-query")
+            .get(upstream_url.clone())
             .query(&[("name", normalized.as_str()), ("type", record_type)])
             .header("Accept", "application/dns-json")
             .send()
@@ -607,16 +620,7 @@ async fn probe_dns_resolution(
                     .filter(|a| a.rtype == expected_rr_type && !a.data.trim().is_empty())
                     .map(|a| a.data.trim().to_owned())
                     .collect();
-                let answers = if exact.is_empty() {
-                    parsed
-                        .answers
-                        .into_iter()
-                        .map(|a| a.data.trim().to_owned())
-                        .filter(|s| !s.is_empty())
-                        .collect()
-                } else {
-                    exact
-                };
+                let answers = exact;
                 DnsProbeBranch {
                     ok: !answers.is_empty(),
                     answers,
@@ -636,6 +640,13 @@ async fn probe_dns_resolution(
     };
 
     let (local_os, core_internal, remote_doh) = tokio::join!(local_fut, core_fut, doh_fut);
+    if state
+        .live()?
+        .map(|a| (a.id, a.generation, a.route_revision))
+        != measurement_session
+    {
+        return Err("DNS 诊断会话已变化，结果已丢弃".into());
+    }
     Ok(DnsProbeReport {
         domain: normalized,
         qtype: record_type.to_owned(),
@@ -1589,6 +1600,7 @@ fn main() {
         .manage(probes::ProbeSessions::default())
         .manage(AppPreferences::default())
         .manage(updater::UpdaterState::default())
+        .manage(diagnostics::DiagnosticsState::default())
         .setup(|app| {
             use tauri::{
                 menu::{CheckMenuItem, Menu, MenuItem, PredefinedMenuItem, Submenu},
@@ -1832,6 +1844,8 @@ fn main() {
             proxy_dns_queries,
             clear_dns_queries,
             probe_dns_resolution,
+            diagnostics::run_network_diagnostics,
+            diagnostics::cancel_network_diagnostics,
             set_global_hotkeys,
             open_log_folder,
             open_project_repo,
@@ -1879,6 +1893,7 @@ fn main() {
             set_system_proxy_guard,
             update_tray_state,
             storage::save_subscription,
+            storage::snapshot_workspace,
             storage::load_subscription
         ])
         .build(tauri::generate_context!())
