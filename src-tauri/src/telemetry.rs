@@ -17,6 +17,42 @@ pub struct Controller {
 }
 
 impl Controller {
+    pub async fn provider_observations(&self, kind: &str) -> Result<Vec<Value>, String> {
+        let path = if kind == "rules" {
+            "/providers/rules"
+        } else {
+            "/providers/proxies"
+        };
+        let mut response = self
+            .request(reqwest::Method::GET, path)?
+            .send()
+            .await
+            .map_err(|_| "无法读取提供者状态")?;
+        if !response.status().is_success() {
+            return Err(format!("内核接口返回 HTTP {}", response.status().as_u16()));
+        }
+        let mut bytes = Vec::new();
+        while let Some(chunk) = response.chunk().await.map_err(|_| "读取提供者状态中断")? {
+            if bytes.len() + chunk.len() > 4 * 1024 * 1024 {
+                return Err("提供者响应超出限制".into());
+            }
+            bytes.extend_from_slice(&chunk);
+        }
+        let data: Value = serde_json::from_slice(&bytes).map_err(|_| "提供者响应格式无效")?;
+        let map = data["providers"].as_object().ok_or("内核未提供状态集合")?;
+        Ok(map
+            .iter()
+            .take(256)
+            .map(|(name, value)| {
+                let updated = value["updatedAt"]
+                    .as_str()
+                    .filter(|s| !s.starts_with("0001-") && !s.is_empty());
+                json!({"name":name,"kind":kind,"lastSuccess":updated,
+                "state":if updated.is_some(){"loaded"}else{"unknown"},
+                "error":value["error"].as_str(),"evidence":"实际内核提供者接口"})
+            })
+            .collect())
+    }
     pub fn new(proxy_port: u16) -> Result<Self, String> {
         let mut listener = TcpListener::bind(("127.0.0.1", 0)).map_err(|_| "无法分配监控端口")?;
         let mut port = listener

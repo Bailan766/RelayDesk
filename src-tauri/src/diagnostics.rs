@@ -12,6 +12,29 @@ use std::{
 use tauri::Manager;
 use tokio::sync::Notify;
 
+#[tauri::command]
+pub async fn provider_observations(
+    state: tauri::State<'_, ProxyState>,
+) -> Result<Vec<serde_json::Value>, String> {
+    let link = state.live()?.ok_or("请先连接代理")?;
+    let (rules, proxies) = tokio::join!(
+        link.controller.provider_observations("rules"),
+        link.controller.provider_observations("proxies")
+    );
+    if !state.live()?.is_some_and(|a| {
+        a.id == link.id
+            && a.generation == link.generation
+            && a.route_revision == link.route_revision
+    }) {
+        return Err("会话已变化".into());
+    }
+    let mut rows = Vec::new();
+    for (kind, result) in [("rules", rules), ("proxies", proxies)] {
+        match result { Ok(list)=>rows.extend(list),Err(error)=>rows.push(serde_json::json!({"name":"内核接口","kind":kind,"state":"unknown","lastSuccess":null,"error":error})) }
+    }
+    Ok(rows)
+}
+
 #[derive(Default)]
 struct Task {
     cancelled: AtomicBool,

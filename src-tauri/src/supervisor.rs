@@ -374,10 +374,7 @@ impl Supervisor {
         slot.message = None;
         let result = match slot.active.take() {
             Some(active) => active.session.stop().or_else(|_| network::recover()),
-            None => {
-                self.transition.store(0, Ordering::Release);
-                return Ok(());
-            }
+            None => network::recover(),
         };
         if result.is_ok() {
             slot.record("info", "已停止代理并结束网络接管");
@@ -392,6 +389,10 @@ impl Supervisor {
     pub fn shutdown(&self) -> Result<(), String> {
         self.closing.store(true, Ordering::Release);
         self.stop()
+    }
+
+    pub fn connection_state(&self) -> ConnectionState {
+        self.status().connection
     }
 
     pub fn status(&self) -> Status {
@@ -730,9 +731,12 @@ impl Supervisor {
     }
 
     pub async fn switch_mihomo_group(&self, group: &str, choice: &str) -> Result<(), String> {
+        let intended = self.live()?.ok_or("代理未运行")?.id;
+        let epoch = self.intent_epoch();
         let _guard = self.control.lock().await;
         let active = self
             .live()?
+            .filter(|a| a.id == intended && epoch == self.intent_epoch())
             .filter(|active| active.core == network::Core::Mihomo)
             .ok_or("Mihomo 原配置模式未运行")?;
         let groups = active.controller.groups().await?;

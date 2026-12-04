@@ -71,6 +71,11 @@ jobs:
           Expand-Archive $archive -DestinationPath $dir
       - run: npm test
       - run: npm run build
+      - name: Verify updater replacement and recovery
+        shell: powershell
+        run: |
+          & scripts/test-updater-helper.ps1 -OutputDirectory (Join-Path $env:RUNNER_TEMP 'updater-scenarios')
+          if ($LASTEXITCODE -ne 0) { throw 'Updater helper scenarios failed' }
       - name: Prepare installer resources
         shell: pwsh
         run: |

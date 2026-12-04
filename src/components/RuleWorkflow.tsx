@@ -2,9 +2,10 @@ import { useEffect, useMemo, useState } from 'react';
 import { ArrowRight, Check, Loader2, RefreshCw, ShieldCheck } from 'lucide-react';
 import { previewRuleTarget, readRoutingSnapshot, summarizeRoutingChanges, type RoutingSnapshot } from '../workbench';
 
-export function RuleWorkflow({ appliedKey, next, running, busy, isMihomo, observedTargets, targets, onApply, onConnections }: {
+export function RuleWorkflow({ appliedKey, next, running, busy, isMihomo, observedTargets, observations = [], targets, onApply, onConnections }: {
   appliedKey: string; next: RoutingSnapshot; running: boolean; busy: boolean; isMihomo: boolean;
   observedTargets: string[]; targets: { id: string; label: string }[];
+  observations?: { id: string; target: string; process: string; ip: string; rule: string; chain: string }[];
   onApply: () => Promise<number>; onConnections: () => void;
 }) {
   const [input, setInput] = useState('');
@@ -87,6 +88,14 @@ export function RuleWorkflow({ appliedKey, next, running, busy, isMihomo, observ
       </div>)}
     </div>}
     <p className="rule-hint">预览仅计算本地自定义规则。远程规则集、订阅规则、DNS、路由模式及内核匹配以实际连接为准；已建立的连接可能继续使用原路径。</p>
+    <details><summary>保存配置与运行配置</summary><p>保存配置 {next.rules.length} 条自定义规则 · 运行配置 {baseline ? `${baseline.rules.length} 条自定义规则` : '未知'}</p>
+      <pre style={{ maxHeight: 240, overflow: 'auto' }}>{JSON.stringify({ saved: next.rules, runtime: baseline?.rules ?? null }, null, 2)}</pre>
+    </details>
+    <details><summary>实际连接观测 · {observations.length} 条</summary>
+      {observations.length ? observations.slice(0,32).map(row => <div className="setting-item" key={row.id}><div className="setting-label">
+        <strong>{row.target} · {row.process}</strong><small>IP {row.ip} · 命中规则 {row.rule} · 策略组 / 实际出站 {row.chain}</small></div></div>) : <p className="empty">暂无实际连接证据；请新建目标连接后查看。</p>}
+      <p className="rule-hint">仅展示内核上报信息；已有连接不代表新规则的逐目标验证。</p>
+    </details>
     <div className="workflow-footer">
       <span className="muted">{isMihomo ? 'Mihomo 热重载配置。' : '节点模式重新连接应用配置，现有连接会中断。'}</span>
       <button type="button" className="mini-btn is-primary" disabled={!running || busy || applying || !dirty} onClick={() => void apply()}>

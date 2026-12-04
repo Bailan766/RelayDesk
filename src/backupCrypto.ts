@@ -1,10 +1,10 @@
 const ENCRYPTED_FORMAT = 'relaydesk-encrypted-backup';
-const ENCRYPTED_VERSION = 1;
+const ENCRYPTED_VERSION = 2;
 const KDF_ITERATIONS = 210_000;
 
 export type EncryptedBackupEnvelope = {
   format: typeof ENCRYPTED_FORMAT;
-  version: typeof ENCRYPTED_VERSION;
+  version: 1 | typeof ENCRYPTED_VERSION;
   kdf: 'PBKDF2-SHA256';
   iterations: number;
   cipher: 'AES-GCM';
@@ -65,7 +65,7 @@ export function isEncryptedBackup(raw: string): boolean {
       parsed &&
       typeof parsed === 'object' &&
       parsed.format === ENCRYPTED_FORMAT &&
-      parsed.version === ENCRYPTED_VERSION &&
+      (parsed.version === 1 || parsed.version === ENCRYPTED_VERSION) &&
       typeof parsed.salt === 'string' &&
       typeof parsed.iv === 'string' &&
       typeof parsed.ciphertext === 'string',
@@ -114,7 +114,7 @@ export async function decryptBackup(rawEnvelope: string, password: string): Prom
   }
   if (
     parsed.format !== ENCRYPTED_FORMAT ||
-    parsed.version !== ENCRYPTED_VERSION ||
+    (parsed.version !== 1 && parsed.version !== ENCRYPTED_VERSION) ||
     parsed.kdf !== 'PBKDF2-SHA256' ||
     typeof parsed.iterations !== 'number' ||
     parsed.iterations < 10_000 ||

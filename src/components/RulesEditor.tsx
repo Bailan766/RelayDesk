@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import {
   evaluateRuleMatch,
   normalizeRuleSetTag,
@@ -14,6 +14,7 @@ import {
 } from "../config";
 
 export function RulesEditor({
+  focusRule,
   rules,
   ruleSets,
   targets,
@@ -28,6 +29,7 @@ export function RulesEditor({
   onChangeRuleSets,
   onApplyReconnect,
 }: {
+  focusRule?: RouteRule;
   rules: RouteRule[];
   ruleSets: RuleSetConfig[];
   targets: { id: string; label: string }[];
@@ -57,6 +59,11 @@ export function RulesEditor({
   const [customAction, setCustomAction] = useState<RuleSetAction>("direct");
   const [ruleSetError, setRuleSetError] = useState("");
 
+  useEffect(() => {
+    if (!focusRule) return;
+    const index = rules.findIndex(r => r.type === focusRule.type && r.value === focusRule.value && r.action === focusRule.action);
+    if (index >= 0) { startEdit(rules[index], index); window.setTimeout(() => document.querySelector<HTMLInputElement>('.rule-form input')?.focus(), 0); }
+  }, [focusRule]);
   const matchResult = useMemo(() => {
     if (!probeInput.trim()) return undefined;
     try {

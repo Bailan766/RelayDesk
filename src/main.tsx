@@ -1,12 +1,14 @@
+import { useDesktopEvents } from "./useDesktopEvents";
+import { useMeasuredSearch } from './useMeasuredSearch';
+import { ProviderStatus } from "./components/ProviderStatus";
 import { APP_VERSION } from "./version";
 import { useConnectionStatus, connectionLabels } from "./useConnectionStatus";
 import { ConnectionIntent, prepareWorkspaceSession, replaceSession, type PreparedSession } from "./sessionController";
 import { switchScheme } from "./schemes";
-import { rotateCandidates } from "./selectionRotation";
+import { rotateCandidates, probeCandidateRound } from "./selectionRotation";
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
 import { invoke, isTauri } from "@tauri-apps/api/core";
-import { listen } from "@tauri-apps/api/event";
 import {
   Activity,
   Boxes,
@@ -29,7 +31,7 @@ import {
   Terminal,
   X,
 } from "lucide-react";
-import { nodeRevision, type NodeProfile } from "./subscription";
+import { nodeRevision, parseSubscription, type NodeProfile } from "./subscription";
 import {
   buildConfig,
   buildSessionConfig,
@@ -38,7 +40,7 @@ import {
   withSelectedOutbound,
   type SessionPlan,
 } from "./config";
-import { applyMihomoOverride, type MihomoOverride } from "./mihomoOverride";
+import { applyMihomoOverride, sanitizeMihomoOverride, type MihomoOverride } from "./mihomoOverride";
 import { ConnectionMonitor, TrafficSidebar, useTelemetry } from "./telemetry";
 import { RulesEditor } from "./components/RulesEditor";
 import { SettingsPage, type HotkeyErrors, type TunServiceStatus } from "./components/SettingsPage";
@@ -159,12 +161,13 @@ function App() {
   const [dialog, setDialog] = useState(false);
   const [overrideModal, setOverrideModal] = useState(false);
   const [detailNode, setDetailNode] = useState<NodeProfile>();
+  const [ruleFocus, setRuleFocus] = useState<import("./config").RouteRule>();
   const [detailCopied, setDetailCopied] = useState(false);
   const [error, setError] = useState("");
   const [importing, setImporting] = useState(false);
   const [busy, setBusy] = useState(false);
   const [settingsError, setSettingsError] = useState("");
-  const [search, setSearch] = useState("");
+  const [search, setSearch] = useMeasuredSearch();
 
   const backendStatus = useConnectionStatus();
   const [lastRunning, setRunning] = useState(false);
@@ -535,17 +538,14 @@ function App() {
         selectionCursor.current = rotated.cursor;
         const candidates = rotated.candidates;
         const updates: Record<string, LatencyRecord> = {};
-        for (let start = 0; start < candidates.length; start += 4) {
-          if (!canProbe()) return;
-          await Promise.all(candidates.slice(start, start + 4).map(async node => {
+        await probeCandidateRound(candidates, canProbe, async node => {
             const loaded = plan.loaded.get(node.id);
             if (!loaded) return;
             try {
               const ms = await invoke<number>("probe_loaded_node", { tag: loaded.tag, probeUrl: context.probeUrl, timeoutMs: 5000 });
               updates[node.id] = { revision: nodeRevision(node), milliseconds: ms, label: `${ms} ms`, testedAt: Date.now() };
             } catch { updates[node.id] = { revision: nodeRevision(node), label: "URL 探测失败", testedAt: Date.now() }; }
-          }));
-        }
+        });
         if (!canProbe()) return;
         setLatencies(previous => ({ ...previous, ...updates }));
         const now = Date.now();
@@ -676,7 +676,7 @@ function App() {
       entryMode: mode,
       quickChoices,
     }).catch(() => {});
-  }, [current?.id, current?.name, latencies, liveOriginalProfile, mihomoDelays, mode, nodes, originalName, port, routingMode, running, runningOriginal, starred, trayMihomoGroup, unavailableNodes, work.ready]);
+  }, [backendStatus?.connection.state,current?.id, current?.name, latencies, liveOriginalProfile, mihomoDelays, mode, nodes, originalName, port, routingMode, running, runningOriginal, starred, trayMihomoGroup, unavailableNodes, work.ready]);
 
   const activeFilter = subscriptions.find(profile => profile.id === subscriptionFilter);
   function probe(node: NodeProfile) {
@@ -1495,6 +1495,11 @@ function App() {
   }
 
   async function applyAndVerifyRules(): Promise<number> {
+    const previousPlan = session.current;
+    const previousKey = appliedRulesKey;
+    const baseline: { rules: import("./config").RouteRule[]; mihomoOverride?: unknown } | null = (() => { try { return JSON.parse(previousKey); } catch { return null; } })();
+    const previousOriginal = runningOriginal && parseSubscription(runningOriginal.content).mihomo;
+    const intent = connectionIntent.current.begin();
     if (!isTauri() || !running || busy || recovering) throw new Error("请先连接代理，等待当前操作完成。");
     const appliedPort = runningOriginal
       ? await applyOriginalUpdate(undefined, { rethrow: true })
@@ -1509,7 +1514,24 @@ function App() {
     } catch (error) {
       const reason = typeof error === "string" ? error : "请检查网络";
       if (epoch === diagnosticsEpoch.current) setCheckResult(`规则应用后连通性未通过：${reason}`);
-      throw new Error(`配置已应用，连通性验证未通过：${reason}`);
+      if (epoch !== diagnosticsEpoch.current || !connectionIntent.current.isCurrent(intent)) throw new Error(`操作已取消，未重新启动旧会话：${reason}`);
+      try {
+        if (previousOriginal && baseline) {
+          const oldConfig = withMihomoCustomRules(applyMihomoOverride(previousOriginal, sanitizeMihomoOverride(baseline.mihomoOverride)), baseline.rules, ruleNodeNameMap);
+          await invoke("reload_mihomo", { config: oldConfig });
+        } else if (previousPlan) {
+          await invoke("stop_proxy");
+          if (!connectionIntent.current.isCurrent(intent)) throw new Error("手动停止已取消恢复");
+          await startProxy(previousPlan);
+          session.current = previousPlan;
+        } else throw new Error("没有可恢复的运行配置");
+        setAppliedRulesKey(previousKey);
+        recordConnectionEvent("规则应用恢复", "整体连通性检查失败，已恢复上次运行配置；已建立连接曾中断");
+      } catch (restoreError) {
+        clearSession();
+        throw new Error(`规则应用失败，旧连接恢复失败：${String(restoreError)}`);
+      }
+      throw new Error(`整体连通性验证失败，已恢复上次运行配置：${reason}`);
     }
   }
 
@@ -1526,69 +1548,34 @@ function App() {
   const runningStateRef = useRef({ running, recovering, busy, port, mode });
   runningStateRef.current = { running, recovering, busy, port, mode };
 
-  useEffect(() => {
-    if (!isTauri()) return;
-    let unlistenTray: (() => void) | undefined;
-    let unlistenHotkey: (() => void) | undefined;
-    let unlistenNetWatch: (() => void) | undefined;
-    let unlistenProxyGuard: (() => void) | undefined;
-
-    void listen<string>("tray-action", event => {
-      const action = event.payload;
+  useDesktopEvents({
+    tray: action => {
       if (action === "toggle") void toggleProxyRef.current();
-      else if (action === "mode:rule") void changeRoutingRef.current("rule");
-      else if (action === "mode:global") void changeRoutingRef.current("global");
-      else if (action === "mode:direct") void changeRoutingRef.current("direct");
-      else if (action === "entry:system") void switchEntryRef.current("system");
-      else if (action === "entry:tun") void switchEntryRef.current("tun");
-      else if (action === "entry:local") void switchEntryRef.current("local");
+      else if (action.startsWith("mode:")) void changeRoutingRef.current(action.slice(5) as RoutingMode);
+      else if (action.startsWith("entry:")) void switchEntryRef.current(action.slice(6) as EntryMode);
       else if (action.startsWith("pick:")) {
-        const idx = Number(action.slice(5));
-        if (Number.isInteger(idx) && trayPickRef.current[idx]) {
-          trayPickRef.current[idx]();
-        }
+        const index = Number(action.slice(5));
+        if (Number.isInteger(index)) trayPickRef.current[index]?.();
       }
-    }).then(fn => { unlistenTray = fn; });
-
-    void listen<string>("hotkey-action", event => {
-      if (event.payload === "toggle") {
-        void toggleProxyRef.current();
-      } else if (event.payload === "cycle-routing") {
+    },
+    hotkey: action => {
+      if (action === "toggle") void toggleProxyRef.current();
+      else if (action === "cycle-routing") {
         const order: RoutingMode[] = ["rule", "global", "direct"];
-        const next = order[(order.indexOf(routingModeRef.current) + 1) % order.length];
-        void changeRoutingRef.current(next);
+        void changeRoutingRef.current(order[(order.indexOf(routingModeRef.current) + 1) % order.length]);
       }
-    }).then(fn => { unlistenHotkey = fn; });
-
-    void listen<{ kind: string }>("network-watch", event => {
-      if (event.payload.kind !== "interface" && event.payload.kind !== "resume") return;
+    },
+    network: event => {
+      if (!["interface", "resume"].includes(event.kind)) return;
       const cur = runningStateRef.current;
+      const identity = confirmedSession.current;
       if (!cur.running || cur.recovering || cur.busy || !cur.port) return;
-      if (cur.mode === "system") {
-        void invoke<boolean>("check_system_proxy_active", { port: cur.port })
-          .then(active => setProxyTampered(!active))
-          .catch(() => {});
-      }
-      if (Date.now() - lastProbeAt.current >= 3000) {
-        void checkProxyRef.current(cur.port, true);
-      }
-    }).then(fn => { unlistenNetWatch = fn; });
-
-    void listen<{ status: string }>("system-proxy-guard", event => {
-      if (event.payload.status === "tampered") {
-        setProxyTampered(true);
-      } else if (event.payload.status === "repaired") {
-        setProxyTampered(false);
-      }
-    }).then(fn => { unlistenProxyGuard = fn; });
-
-    return () => {
-      unlistenTray?.();
-      unlistenHotkey?.();
-      unlistenNetWatch?.();
-      unlistenProxyGuard?.();
-    };
-  }, []);
+      if (cur.mode === "system") void invoke<boolean>("check_system_proxy_active", { port: cur.port })
+        .then(active => { if (identity === confirmedSession.current) setProxyTampered(!active); }).catch(() => {});
+      if (Date.now() - lastProbeAt.current >= 3000) void checkProxyRef.current(cur.port, true);
+    },
+    proxyGuard: event => { if (event.status === "tampered") setProxyTampered(true); else if (event.status === "repaired") setProxyTampered(false); },
+  });
 
   useEffect(() => {
     if (!isTauri() || !running || recovering || busy || !port) return;
@@ -1989,18 +1976,20 @@ function App() {
                       r => r.type === rule.type && r.value === rule.value && r.action === rule.action,
                     );
                     return exists ? state : { ...state, rules: [rule, ...state.rules] };
-                  })
+                  }).then(() => { setPage("规则"); setRuleFocus(rule); })
                 }
               />
             )}
 
             {page === "规则" && (<>
+              <ProviderStatus running={running} />
               {connectionError && <div className="notice is-error" role="alert" style={{ marginBottom: 14 }}>{connectionError}</div>}
               <RuleWorkflow appliedKey={appliedRulesKey} next={{ rules, ruleDefaultAction, ruleSets, mihomoOverride }}
                 running={running} busy={busy || recovering} isMihomo={running ? !!runningOriginal : !!originalProfile}
+                observations={telemetry.snapshot?.connections.map(c => ({ id: c.id, target: c.metadata.host || c.metadata.destinationIP || '未知', process: c.metadata.processPath || c.metadata.process || '未知', ip: c.metadata.destinationIP || '未知', rule: c.rule || '未知', chain: c.chains?.slice().reverse().join(' → ') || '未知' }))}
                 targets={ruleTargets} observedTargets={telemetry.snapshot?.connections.map(connection => connection.metadata.host || connection.metadata.destinationIP || '').filter(Boolean) ?? []}
                 onApply={applyAndVerifyRules} onConnections={() => setPage("连接")} />
-              <RulesEditor
+              <RulesEditor focusRule={ruleFocus}
                 rules={rules}
                 ruleSets={ruleSets}
                 targets={ruleTargets}

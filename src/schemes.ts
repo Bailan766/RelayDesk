@@ -3,10 +3,13 @@ import type { Workspace } from './workspace';
 export const schemeFields = ['selected', 'mihomoProfile', 'rules', 'ruleSets', 'mihomoOverride', 'entryMode',
   'routingMode', 'autoReconnect', 'autoFailover', 'selectionStrategy', 'tunIpv6', 'tunStack',
   'tunStrictRoute', 'ruleDefaultAction'] as const;
-export type SchemeConfiguration = Pick<Workspace, typeof schemeFields[number]>;
+export type SchemeConfiguration = Pick<Workspace, typeof schemeFields[number]> & {
+  subscriptionSelections?: Record<string, { selections: Record<string,string>; mode?: Workspace['routingMode'] }>;
+};
 export type ConfigurationScheme = { id: string; name: string; configuration: SchemeConfiguration };
 export function captureScheme(workspace: Workspace): SchemeConfiguration {
-  return structuredClone(Object.fromEntries(schemeFields.map(key => [key, workspace[key]]))) as SchemeConfiguration;
+  return structuredClone({ ...Object.fromEntries(schemeFields.map(key => [key, workspace[key]])),
+    subscriptionSelections: Object.fromEntries(workspace.subscriptions.map(s => [s.id, { selections: s.mihomoSelections, mode: s.mihomoMode }])) }) as SchemeConfiguration;
 }
 export function syncSchemes(workspace: Workspace): Workspace {
   const activeSchemeId = workspace.activeSchemeId || 'default';
@@ -38,5 +41,8 @@ export function switchScheme(workspace: Workspace, id: string): Workspace {
   const config = structuredClone(scheme.configuration);
   if (config.selected && !workspace.subscriptions.some(p => p.parsed.nodes.some(n => n.id === config.selected))) throw Error('方案选择的节点已删除，请先更新方案');
   if (config.mihomoProfile && !workspace.subscriptions.some(p => p.id === config.mihomoProfile && p.parsed.mihomo)) throw Error('方案选择的原配置已删除');
-  return { ...next, ...config, activeSchemeId: id };
+  const { subscriptionSelections, ...fields } = config;
+  const subscriptions = next.subscriptions.map(s => subscriptionSelections?.[s.id]
+    ? { ...s, mihomoSelections: subscriptionSelections[s.id].selections, mihomoMode: subscriptionSelections[s.id].mode } : s);
+  return { ...next, ...fields, subscriptions, activeSchemeId: id };
 }

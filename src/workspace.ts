@@ -426,8 +426,17 @@ export function deserializeWorkspace(raw: string): Workspace {
         || !scheme.configuration || typeof scheme.configuration !== 'object') throw Error("配置方案集合无效");
     ids.add(scheme.id);
     const validated = deserializeCore(JSON.stringify({ ...saved, ...scheme.configuration, version: 2 }));
-    return { id: scheme.id, name: scheme.name.trim(), configuration: captureScheme(validated) };
+    const configuration = captureScheme(validated);
+    if (scheme.configuration.subscriptionSelections) {
+      configuration.subscriptionSelections = Object.fromEntries(subscriptionsForSchemes(workspace).map(profile => {
+        const choice = scheme.configuration.subscriptionSelections?.[profile.id];
+        return [profile.id, { selections: mihomoSelections(choice?.selections), mode: choice?.mode && ["rule", "global", "direct"].includes(choice.mode) ? choice.mode : undefined }];
+      }));
+    }
+    return { id: scheme.id, name: scheme.name.trim(), configuration };
   });
   if (!ids.has(saved.activeSchemeId)) throw Error("当前配置方案不存在");
   return syncSchemes({ ...workspace, schemes, activeSchemeId: saved.activeSchemeId });
 }
+
+function subscriptionsForSchemes(workspace: Workspace) { return workspace.subscriptions; }

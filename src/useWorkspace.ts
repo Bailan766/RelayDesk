@@ -41,7 +41,7 @@ export function useWorkspace() {
     let cancelled = false;
     invoke<string | null>("load_subscription").then(raw => {
       if (cancelled) return;
-      const value = raw ? deserializeWorkspace(raw) : emptyWorkspace;
+      const value = raw ? deserializeWorkspace(raw) : syncSchemes(emptyWorkspace);
       current.current = value;
       canWrite.current = true;
       setWorkspace(value);

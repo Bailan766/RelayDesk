@@ -677,7 +677,7 @@ fn validate_outbounds(outbounds: &[Value], endpoints: &[Value]) -> Option<()> {
     if selector.get("type")?.as_str()? != "selector"
         || selector.get("tag")?.as_str()? != "proxy"
         || selector.get("interrupt_exist_connections")?.as_bool()?
-        || nodes.len() + endpoints.len() > 2048
+        || nodes.len() + endpoints.len() > 8192
     {
         return None;
     }

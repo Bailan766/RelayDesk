@@ -10,3 +10,10 @@ export function rotateCandidates<T extends { id: string }>(active: T, pool: read
   return { candidates: [active, ...Array.from({ length: count }, (_, i) => remaining[(start + i) % remaining.length])],
     cursor: remaining.length ? (start + count) % remaining.length : 0 };
 }
+
+export async function probeCandidateRound<T>(candidates: readonly T[], current: () => boolean, probe: (candidate: T) => Promise<void>) {
+  for (let offset = 0; offset < Math.min(candidates.length, 12); offset += 4) {
+    if (!current()) return;
+    await Promise.all(candidates.slice(offset, Math.min(offset + 4, 12)).map(probe));
+  }
+}

@@ -191,7 +191,7 @@ export function SettingsPage({
             className="toolbar-select"
             value={workspace.theme}
             disabled={!ready}
-            onChange={e => void onSave(s => ({ ...s, theme: e.target.value as ThemeMode }))}
+            onChange={e => { const value = e.target.value as ThemeMode; void onSave(s => ({ ...s, theme: value })); }}
           >
             <option value="system">跟随系统</option>
             <option value="light">浅色</option>
@@ -208,7 +208,7 @@ export function SettingsPage({
             className="toolbar-select"
             value={workspace.closeAction}
             disabled={!ready}
-            onChange={e => void onSave(s => ({ ...s, closeAction: e.target.value as CloseAction }))}
+            onChange={e => { const value = e.target.value as CloseAction; void onSave(s => ({ ...s, closeAction: value })); }}
           >
             <option value="tray">最小化到托盘</option>
             <option value="exit">直接彻底退出</option>
@@ -239,7 +239,7 @@ export function SettingsPage({
               type="checkbox"
               checked={workspace.autoConnect}
               disabled={!ready}
-              onChange={e => void onSave(s => ({ ...s, autoConnect: e.target.checked }))}
+              onChange={e => { const value = e.target.checked; void onSave(s => ({ ...s, autoConnect: value })); }}
             />
             <span>启用</span>
           </label>
@@ -258,7 +258,7 @@ export function SettingsPage({
               type="checkbox"
               checked={workspace.allowLan}
               disabled={!ready || busy || running}
-              onChange={e => void onSave(s => ({ ...s, allowLan: e.target.checked }))}
+              onChange={e => { const value = e.target.checked; void onSave(s => ({ ...s, allowLan: value })); }}
             />
             <span>{workspace.allowLan ? "允许" : "仅本机"}</span>
           </label>
@@ -311,7 +311,7 @@ export function SettingsPage({
               type="checkbox"
               checked={workspace.systemProxyGuard}
               disabled={!ready}
-              onChange={e => void onSave(s => ({ ...s, systemProxyGuard: e.target.checked }))}
+              onChange={e => { const value = e.target.checked; void onSave(s => ({ ...s, systemProxyGuard: value })); }}
             />
             <span>{workspace.systemProxyGuard ? "自动写回守护" : "仅提醒"}</span>
           </label>
@@ -395,7 +395,7 @@ export function SettingsPage({
               type="checkbox"
               checked={workspace.tunIpv6}
               disabled={!ready || busy || running}
-              onChange={e => void onSave(s => ({ ...s, tunIpv6: e.target.checked }))}
+              onChange={e => { const value = e.target.checked; void onSave(s => ({ ...s, tunIpv6: value })); }}
             />
             <span>{workspace.tunIpv6 ? "双栈" : "仅 IPv4"}</span>
           </label>
@@ -410,7 +410,7 @@ export function SettingsPage({
             className="toolbar-select"
             value={workspace.tunStack}
             disabled={!ready || busy || running}
-            onChange={e => void onSave(s => ({ ...s, tunStack: e.target.value as TunStack }))}
+            onChange={e => { const value = e.target.value as TunStack; void onSave(s => ({ ...s, tunStack: value })); }}
           >
             <option value="mixed">Mixed 混合栈（推荐）</option>
             <option value="gvisor">gVisor（兼容优先）</option>
@@ -427,7 +427,7 @@ export function SettingsPage({
               type="checkbox"
               checked={workspace.tunStrictRoute}
               disabled={!ready || busy || running}
-              onChange={e => void onSave(s => ({ ...s, tunStrictRoute: e.target.checked }))}
+              onChange={e => { const value = e.target.checked; void onSave(s => ({ ...s, tunStrictRoute: value })); }}
             />
             <span>{workspace.tunStrictRoute ? "严格收口" : "宽松兼容"}</span>
           </label>
@@ -446,7 +446,7 @@ export function SettingsPage({
               type="checkbox"
               checked={workspace.autoReconnect}
               disabled={!ready}
-              onChange={e => void onSave(s => ({ ...s, autoReconnect: e.target.checked }))}
+              onChange={e => { const value = e.target.checked; void onSave(s => ({ ...s, autoReconnect: value })); }}
             />
             <span>开启</span>
           </label>
@@ -462,12 +462,7 @@ export function SettingsPage({
             aria-label="节点模式选线策略"
             value={workspace.selectionStrategy}
             disabled={!ready}
-            onChange={e =>
-              void onSave(s => ({
-                ...s,
-                selectionStrategy: e.target.value as SelectionStrategy,
-              }))
-            }
+            onChange={e => { const value = e.target.value as SelectionStrategy; void onSave(s => ({ ...s, selectionStrategy: value })); }}
           >
             {selectionStrategies.map(item => (
               <option key={item.value} value={item.value}>{item.label}</option>
@@ -484,7 +479,7 @@ export function SettingsPage({
               type="checkbox"
               checked={workspace.autoFailover}
               disabled={!ready}
-              onChange={e => void onSave(s => ({ ...s, autoFailover: e.target.checked }))}
+              onChange={e => { const value = e.target.checked; void onSave(s => ({ ...s, autoFailover: value })); }}
             />
             <span>开启</span>
           </label>

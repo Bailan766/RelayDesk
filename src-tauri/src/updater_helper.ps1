@@ -112,7 +112,12 @@ foreach ($item in $original) {
   }
   $backupReady = $true
   $phase = 'replacing-files'; $mutated = $true
-  if ($kind -eq 'portable') { Copy-Tree $source $installDir }
+  if ($kind -eq 'portable') {
+    Copy-Tree $source $installDir
+    foreach ($file in (Inventory $source)) {
+      if ((Get-FileHash -LiteralPath (Join-Path $installDir $file.name)).Hash -ne $file.sha256) { throw 'Replaced file hash mismatch' }
+    }
+  }
   else {
     $installer = Start-Process -FilePath $pkg -ArgumentList "/S /D=$installDir" -Wait -PassThru
     if ($installer.ExitCode -ne 0) { throw "Installer exited with $($installer.ExitCode)" }

@@ -863,12 +863,28 @@ fn update_tray_state(
     quick_choices: Option<Vec<TrayQuickChoice>>,
     app: tauri::AppHandle,
 ) {
+    let _ = running; // Kept for IPC compatibility. The backend owns connection truth.
+    let state = app.state::<ProxyState>().connection_state();
+    let label = match state.state {
+        connection_state::ConnectionPhase::Disconnected => "未连接",
+        connection_state::ConnectionPhase::Starting => "启动中",
+        connection_state::ConnectionPhase::EntryReady => "入口就绪，等待验证",
+        connection_state::ConnectionPhase::Verified => "验证通过",
+        connection_state::ConnectionPhase::VerificationFailed => "验证失败",
+        connection_state::ConnectionPhase::Recovering => "恢复中",
+        connection_state::ConnectionPhase::Stopping => "停止中",
+        connection_state::ConnectionPhase::Error => "连接错误",
+    };
+    let running = !matches!(
+        state.state,
+        connection_state::ConnectionPhase::Disconnected | connection_state::ConnectionPhase::Error
+    );
     let entry = entry_mode.unwrap_or_else(|| "system".to_owned());
     if let Some(ui) = app.try_state::<TrayUi>() {
         let status_text = if running {
-            format!("状态：运行中 · {summary}")
+            format!("状态：{label} · {summary}")
         } else {
-            "状态：未连接".to_owned()
+            format!("状态：{label}")
         };
         let _ = ui.status.set_text(&status_text);
         let _ = ui.toggle.set_text(if running {
@@ -1844,6 +1860,7 @@ fn main() {
             proxy_dns_queries,
             clear_dns_queries,
             probe_dns_resolution,
+            diagnostics::provider_observations,
             diagnostics::run_network_diagnostics,
             diagnostics::cancel_network_diagnostics,
             set_global_hotkeys,

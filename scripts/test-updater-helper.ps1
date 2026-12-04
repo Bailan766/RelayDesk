@@ -9,6 +9,7 @@ using System.IO;
 using System.Threading;
 class StartupFixture {
  public static void Main() {
+  if (File.Exists(System.Reflection.Assembly.GetExecutingAssembly().Location + ".skip")) return;
   var receipt = Environment.GetEnvironmentVariable("RELAYDESK_STARTUP_RECEIPT");
   if (receipt != null) {
    var nonce = Environment.GetEnvironmentVariable("RELAYDESK_STARTUP_NONCE");
@@ -25,7 +26,7 @@ $helper = Join-Path $OutputDirectory 'updater-helper.ps1'
 $source = Join-Path $PSScriptRoot '../src-tauri/src/updater_helper.ps1'
 [IO.File]::WriteAllText($helper, [IO.File]::ReadAllText($source), [Text.UTF8Encoding]::new($true))
 $results = @()
-foreach ($scenario in @('success', 'copy_failure', 'missing_exe', 'zip_escape', 'locked_file')) {
+foreach ($scenario in @('success', 'copy_failure', 'startup_failure', 'missing_exe', 'zip_escape', 'locked_file')) {
   $root = Join-Path $OutputDirectory $scenario
   $installed = Join-Path $root 'installed'
   $package = Join-Path $root 'package'
@@ -37,11 +38,12 @@ foreach ($scenario in @('success', 'copy_failure', 'missing_exe', 'zip_escape', 
   [IO.File]::WriteAllText((Join-Path $package 'payload.txt'), 'modified')
   $zip = Join-Path $root 'update.zip'
   if ($scenario -eq 'copy_failure') {
-    [IO.File]::WriteAllText((Join-Path $installed 'conflict'), 'baseline-conflict')
-    $before += @{name='conflict';hash=(Get-FileHash -LiteralPath (Join-Path $installed 'conflict')).Hash}
-    New-Item -ItemType Directory -Path (Join-Path $package 'conflict') | Out-Null
-    [IO.File]::WriteAllText((Join-Path $package 'conflict/child'), 'new')
+    # Fault injection applies only to this test-local script, after files were copied.
+    $faultHelper = Join-Path $root 'fault-helper.ps1'
+    $faultSource = [IO.File]::ReadAllText($helper).Replace('Copy-Tree $source $installDir', 'Copy-Tree $source $installDir; throw ''injected copy failure''')
+    [IO.File]::WriteAllText($faultHelper, $faultSource, [Text.UTF8Encoding]::new($true))
   }
+  if ($scenario -eq 'startup_failure') { [IO.File]::WriteAllText((Join-Path $package 'relaydesk.exe.skip'), 'skip receipt') }
   if ($scenario -eq 'missing_exe') { Remove-Item -LiteralPath (Join-Path $package 'relaydesk.exe') }
   Compress-Archive -Path (Join-Path $package '*') -DestinationPath $zip
   if ($scenario -eq 'zip_escape') {
@@ -62,13 +64,17 @@ foreach ($scenario in @('success', 'copy_failure', 'missing_exe', 'zip_escape', 
   $lock = $null
   if ($scenario -eq 'locked_file') { $lock = [IO.File]::Open((Join-Path $installed 'payload.txt'), 'Open', 'ReadWrite', 'None') }
   try {
-    $process = Start-Process powershell.exe -WindowStyle Hidden -ArgumentList '-NoProfile','-ExecutionPolicy','Bypass','-File',"`"$helper`"" -PassThru -Wait
+    $runHelper = if ($scenario -eq 'copy_failure') { $faultHelper } else { $helper }
+    $process = Start-Process powershell.exe -WindowStyle Hidden -ArgumentList '-NoProfile','-ExecutionPolicy','Bypass','-File',"`"$runHelper`"" -PassThru -Wait
   } finally { if ($lock) { $lock.Dispose() } }
   $outcome = Get-Content -LiteralPath $env:RELAYDESK_RESULT_PATH -Raw -Encoding UTF8 | ConvertFrom-Json
   if ($scenario -eq 'success') {
     if ($outcome.status -ne 'succeeded' -or (Get-Content -LiteralPath (Join-Path $installed 'payload.txt') -Raw) -ne 'modified') { throw "Success scenario failed: $($outcome | ConvertTo-Json)" }
     # A separate invocation of the exported recovery entry must restore all baseline hashes.
     Start-Sleep -Seconds 2
+    & $outcome.rollbackPath
+  } elseif ($scenario -eq 'startup_failure') {
+    if ($outcome.status -ne 'recovery_available') { throw 'Unconfirmed startup incorrectly reported' }
     & $outcome.rollbackPath
   } else {
     if ($outcome.status -eq 'succeeded') { throw "$scenario incorrectly succeeded" }
