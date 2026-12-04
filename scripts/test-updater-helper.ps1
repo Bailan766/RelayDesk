@@ -86,3 +86,4 @@ foreach ($scenario in @('success', 'copy_failure', 'startup_failure', 'missing_e
 }
 $results | ConvertTo-Json -Depth 4 | Set-Content -LiteralPath (Join-Path $OutputDirectory 'results.json') -Encoding UTF8
 $results | ConvertTo-Json -Compress
+exit 0

@@ -55,3 +55,4 @@ foreach ($kind in @('portable','installer')) {
 }
 $reports | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath (Join-Path $OutputDirectory 'results.json') -Encoding UTF8
 $reports | ConvertTo-Json -Compress
+exit 0
