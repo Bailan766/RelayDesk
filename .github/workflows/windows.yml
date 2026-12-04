@@ -148,6 +148,13 @@ jobs:
           if (-not $uninstaller) { throw "Missing uninstaller" }
           $remove = Start-Process -FilePath $uninstaller.FullName -ArgumentList '/S' -Wait -PassThru
           if ($remove.ExitCode -ne 0) { throw "Uninstall failed: $($remove.ExitCode)" }
+      - name: Verify real 1.8.0 upgrade and rollback
+        shell: powershell
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          & scripts/test-release-upgrade.ps1 -OutputDirectory (Join-Path $env:RUNNER_TEMP 'real-upgrade')
+          if ($LASTEXITCODE -ne 0) { throw 'Real old-version upgrade failed' }
       - uses: actions/upload-artifact@v7
         with:
           name: relaydesk-windows-x64
@@ -156,6 +163,8 @@ jobs:
             relaydesk-windows-x64-setup.exe
             update-manifest.json
             SHA256SUMS.txt
+            ${{ runner.temp }}/updater-scenarios/results.json
+            ${{ runner.temp }}/real-upgrade/results.json
       - name: Publish GitHub Release
         if: startsWith(github.ref, 'refs/tags/v') && github.event_name == 'push'
         shell: pwsh
