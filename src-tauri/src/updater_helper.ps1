@@ -136,7 +136,13 @@ if (Test-Path -LiteralPath (Join-Path $root 'workspace-target.txt')) {
     }
   }
   else {
-    $installer = Start-Process -FilePath $pkg -ArgumentList "/S /D=$installDir" -Wait -PassThru
+    $phase = 'awaiting-installer-exit'
+    $installer = Start-Process -FilePath $pkg -ArgumentList "/S /D=$installDir" -PassThru
+    if (!$installer.WaitForExit(120000)) {
+      Write-Result 'recovery_available' '安装程序仍未退出，禁止并行恢复；请关闭安装程序后使用恢复入口' $null
+      exit 3
+    }
+    $phase = 'replacing-files'
     if ($installer.ExitCode -ne 0) { throw "Installer exited with $($installer.ExitCode)" }
   }
   $phase = 'awaiting-startup'

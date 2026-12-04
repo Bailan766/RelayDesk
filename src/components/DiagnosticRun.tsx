@@ -23,8 +23,8 @@ export function DiagnosticRun() {
     try {
       const result=await invoke<Report>('run_network_diagnostics',{taskId,sessionId,target});
       if(mounted.current && currentSession.current===sessionId && task.current===taskId)setReport(result);
-    } catch(e){if(mounted.current)setError(String(e));}
-    finally{if(mounted.current)setPending(false);if(task.current===taskId)task.current=undefined;}
+    } catch(e){if(mounted.current && currentSession.current===sessionId && task.current===taskId)setError(String(e));}
+    finally{if(mounted.current && task.current===taskId)setPending(false);if(task.current===taskId)task.current=undefined;}
   }
   function download() {
     const blob=new Blob([JSON.stringify(redactEvidence(report),null,2)],{type:'application/json'});

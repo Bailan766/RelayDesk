@@ -1,9 +1,19 @@
 import { describe, expect, it } from 'vitest';
 import { emptyWorkspace, deserializeWorkspace, serializeWorkspace } from './workspace';
-import { createScheme, renameScheme, deleteScheme, switchScheme, syncSchemes } from './schemes';
+import { createScheme, renameScheme, deleteScheme, switchScheme, syncSchemes, commitWorkspaceTransition } from './schemes';
 import { rotateCandidates } from './selectionRotation';
 
 describe('named configuration schemes', () => {
+  it('preserves concurrent global saves and refuses to overwrite a newer scheme edit', () => {
+    const baseline = createScheme(syncSchemes(emptyWorkspace), '第二方案', 'second');
+    const target = switchScheme(baseline, 'second');
+    const current = { ...baseline, theme: 'dark' as const, probeUrl: 'https://updated.example.test/' };
+    const committed = commitWorkspaceTransition(current, baseline, target);
+    expect(committed.theme).toBe('dark');
+    expect(committed.probeUrl).toBe(current.probeUrl);
+    expect(committed.activeSchemeId).toBe('second');
+    expect(() => commitWorkspaceTransition({ ...current, routingMode: 'direct' }, baseline, target)).toThrow('配置在切换期间已变化');
+  });
   it('migrates v2 data to a default scheme and preserves global values across switches', () => {
     const old = { ...emptyWorkspace, version: 2, theme: 'dark', proxyPort: 19000, entryMode: 'local' };
     const migrated = deserializeWorkspace(JSON.stringify(old));

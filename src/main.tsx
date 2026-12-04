@@ -3,8 +3,8 @@ import { useMeasuredSearch } from './useMeasuredSearch';
 import { ProviderStatus } from "./components/ProviderStatus";
 import { APP_VERSION } from "./version";
 import { useConnectionStatus, connectionLabels } from "./useConnectionStatus";
-import { ConnectionIntent, prepareWorkspaceSession, replaceSession, type PreparedSession } from "./sessionController";
-import { switchScheme } from "./schemes";
+import { ConnectionIntent, prepareWorkspaceSession, snapshotWorkspaceSession, replaceSession, type PreparedSession } from "./sessionController";
+import { switchScheme, commitWorkspaceTransition } from "./schemes";
 import { rotateCandidates, probeCandidateRound } from "./selectionRotation";
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
@@ -165,7 +165,12 @@ function App() {
   const [detailCopied, setDetailCopied] = useState(false);
   const [error, setError] = useState("");
   const [importing, setImporting] = useState(false);
-  const [busy, setBusy] = useState(false);
+  const lastConnectionMutation = useRef(0);
+  const [busy, setBusyState] = useState(false);
+  function setBusy(value: boolean) {
+    if (!value) lastConnectionMutation.current = Date.now();
+    setBusyState(value);
+  }
   const [settingsError, setSettingsError] = useState("");
   const [search, setSearch] = useMeasuredSearch();
 
@@ -330,12 +335,18 @@ function App() {
   }
 
   const connectionIntent = useRef(new ConnectionIntent());
+  function assertConnectionIntent(intent: number) {
+    if (!connectionIntent.current.isCurrent(intent)) throw new Error("连接操作已取消");
+  }
 
   async function changeScheme(id: string) {
-    if (busy || recovering || id === work.workspace.activeSchemeId) return;
+    if (id === work.workspace.activeSchemeId) return;
+    await transitionWorkspace(switchScheme(work.workspace, id), "切换配置方案");
+  }
+  async function transitionWorkspace(nextWorkspace: Workspace, eventLabel: string) {
+    if (busy || recovering) return;
     const previousWorkspace = work.workspace;
-    const nextWorkspace = switchScheme(previousWorkspace, id);
-    if (!isTauri()) { await work.commit(() => nextWorkspace); return; }
+    if (!isTauri()) { await work.commit(current => commitWorkspaceTransition(current, previousWorkspace, nextWorkspace)); return; }
     const token = connectionIntent.current.begin();
     const currentOperation = () => connectionIntent.current.isCurrent(token);
     setBusy(true); selectionGeneration.current += 1; resetDiagnostics();
@@ -343,12 +354,15 @@ function App() {
       const localPort = port ?? proxyPort ?? await invoke<number>("allocate_stable_port");
       const next = await prepareWorkspaceSession(nextWorkspace, localPort);
       if (!currentOperation()) throw Error("操作已取消");
-      if (!running) { await work.commit(() => nextWorkspace); return; }
-      const previous = await prepareWorkspaceSession(previousWorkspace, localPort);
-      if (session.current && previous.command === "start_proxy") {
-        previous.plan = session.current; previous.arguments.config = session.current.config;
-        previous.node = runningNode;
-      }
+      if (!running) { await work.commit(current => { assertConnectionIntent(token); return commitWorkspaceTransition(current, previousWorkspace, nextWorkspace); }); return; }
+      const oldRouting = (() => { try { return JSON.parse(appliedRulesKey); } catch { return null; } })();
+      const rollbackWorkspace = oldRouting ? { ...previousWorkspace, rules: oldRouting.rules,
+        ruleSets: oldRouting.ruleSets, ruleDefaultAction: oldRouting.ruleDefaultAction,
+        mihomoOverride: sanitizeMihomoOverride(oldRouting.mihomoOverride),
+        subscriptions: previousWorkspace.subscriptions.map(profile => profile.id === runningOriginal?.id
+          ? { ...profile, content: runningOriginal.content, parsed: parseSubscription(runningOriginal.content) } : profile) } : previousWorkspace;
+      const previous = snapshotWorkspaceSession(rollbackWorkspace, localPort,
+        { plan: session.current, node: runningNode, original: runningOriginal, routingMode: liveRouting });
       async function activate(prepared: PreparedSession) {
         if (!currentOperation()) throw Error("操作已取消");
         await invoke(prepared.command, prepared.arguments);
@@ -359,10 +373,10 @@ function App() {
       await replaceSession({ next, previous, current: currentOperation,
         stop: () => invoke("stop_proxy"), start: activate,
         verify: () => invoke("check_connection", { port: localPort, probeUrl: nextWorkspace.probeUrl }),
-        commit: () => work.commit(() => nextWorkspace) });
-      setLiveRouting(nextWorkspace.routingMode);
+        commit: () => work.commit(current => { assertConnectionIntent(token); return commitWorkspaceTransition(current, previousWorkspace, nextWorkspace); }) });
+      setLiveRouting(next.arguments.routingMode as RoutingMode);
       setAppliedRulesKey(JSON.stringify({ rules: nextWorkspace.rules, ruleDefaultAction: nextWorkspace.ruleDefaultAction, ruleSets: nextWorkspace.ruleSets, mihomoOverride: nextWorkspace.mihomoOverride }));
-      recordConnectionEvent("切换配置方案", nextWorkspace.schemes.find(s => s.id === id)?.name ?? id);
+      recordConnectionEvent(eventLabel, nextWorkspace.schemes.find(s => s.id === nextWorkspace.activeSchemeId)?.name ?? eventLabel);
     } catch (e) {
       const status = await invoke<ProxyStatus>("proxy_status").catch(() => null);
       if (status?.phase === "stopped") clearSession();
@@ -491,6 +505,41 @@ function App() {
 
   const preferred = nodes.find(n => n.id === selected);
   const current = running ? runningNode ?? preferred : preferred;
+  const handledDeletedNode = useRef<string>();
+  const runtimeNodeChanged = running && runningNode && nodes.find(n => n.id === runningNode.id)
+    && nodeRevision(nodes.find(n => n.id === runningNode.id)!) !== nodeRevision(runningNode);
+  useEffect(() => {
+    if (!isTauri() || !running || !runningNode || runningOriginal || busy || recovering) return;
+    if (nodes.some(n => n.id === runningNode.id)) { handledDeletedNode.current = undefined; return; }
+    if (handledDeletedNode.current === runningNode.id) return;
+    handledDeletedNode.current = runningNode.id;
+    if (selectionStrategy === "manual") {
+      setSelectionMessage("运行节点已从订阅删除；手动策略保留当前会话，请选择新节点后应用。");
+      recordConnectionEvent("订阅移除运行节点", "手动策略保留现有连接，不再把该节点保存为下次选择");
+      return;
+    }
+    let sourceId: string | undefined;
+    try { sourceId = JSON.parse(runningNode.id.slice(0, runningNode.id.lastIndexOf(']') + 1))[0]; } catch { /* Unknown provenance stays unknown. */ }
+    const candidates = subscriptions.find(p => p.id === sourceId)?.parsed.nodes ?? [];
+    const candidate = candidates.filter(n => !unavailableNodes.get(n.id)).sort((a,b) =>
+      Number(starred.has(b.id))-Number(starred.has(a.id)) || (probe(a)?.milliseconds ?? Infinity)-(probe(b)?.milliseconds ?? Infinity))[0];
+    if (!candidate) {
+      setSelectionMessage("运行节点已删除，同订阅没有兼容备用节点；保留现有会话，请手动选择。");
+      return;
+    }
+    setSelectionMessage("运行节点已删除，按当前选线策略连接同订阅备用节点。");
+    recordConnectionEvent("订阅移除运行节点", `尝试 ${candidate.name}；切换失败恢复当前会话`);
+    void connectNode(candidate);
+  }, [subscriptions, running, runningNode, runningOriginal, busy, recovering, selectionStrategy]);
+  useEffect(() => {
+    if (!backendStatus || busy || backendStatus.observedAt <= lastConnectionMutation.current) return;
+    if (["disconnected", "error"].includes(backendStatus.connection.state) && (session.current || runningOriginal || runningNode)) {
+      const message = backendStatus.connection.reason;
+      clearSession();
+      if (message) setConnectionError(message);
+    }
+  }, [backendStatus?.connection.state, backendStatus?.observedAt, busy]);
+
 
   async function changeSelectionStrategy(value: SelectionStrategy) {
     selectionGeneration.current += 1;
@@ -952,6 +1001,12 @@ function App() {
 
   async function connectNode(node: NodeProfile) {
     if (busy || recovering || !isTauri() || unavailableNodes.get(node.id)) return;
+    if (runningOriginal) {
+      try { await transitionWorkspace({ ...work.workspace, selected: node.id, mihomoProfile: undefined }, "切回节点模式"); }
+      catch (error) { setConnectionError(error instanceof Error ? error.message : String(error)); }
+      return;
+    }
+    const intent = connectionIntent.current.begin();
     const remember = () =>
       saveSettings(state => ({
         ...state,
@@ -968,7 +1023,9 @@ function App() {
       try {
         const loaded = previous.loaded.get(node.id);
         if (loaded && loaded.revision === nodeRevision(node)) {
+          assertConnectionIntent(intent);
           await invoke("switch_proxy_node", { tag: loaded.tag });
+          assertConnectionIntent(intent);
           session.current = withSelectedOutbound(previous, loaded.tag);
           setRunningNode(node);
           lastSelectionSwitch.current = Date.now();
@@ -979,10 +1036,13 @@ function App() {
           return;
         }
         const next = await prepareSession(node, port);
+        assertConnectionIntent(intent);
         confirmedSession.current = null;
         await invoke("stop_proxy");
         try {
+          assertConnectionIntent(intent);
           await startProxy(next);
+          assertConnectionIntent(intent);
           session.current = next;
           setRunningNode(node);
           lastSelectionSwitch.current = Date.now();
@@ -993,6 +1053,7 @@ function App() {
           await remember();
           void checkProxy(port, true);
         } catch (failure) {
+          assertConnectionIntent(intent);
           try {
             await startProxy(previous);
             setRunning(true);
@@ -1022,6 +1083,7 @@ function App() {
       await remember();
       const localPort = proxyPort ?? (await invoke<number>("allocate_stable_port"));
       const next = await prepareSession(node, localPort);
+      assertConnectionIntent(intent);
       await invoke("start_proxy", {
         config: next.config,
         mode,
@@ -1035,6 +1097,7 @@ function App() {
         tunStack,
         tunStrictRoute,
       });
+      assertConnectionIntent(intent);
       session.current = next;
       setRunningNode(node);
       lastSelectionSwitch.current = Date.now();
@@ -1067,52 +1130,11 @@ function App() {
 
   async function switchToOriginal(profileId: string) {
     const profile = subscriptions.find(item => item.id === profileId && item.parsed.mihomo);
-    if (!profile?.parsed.mihomo || busy || recovering) return;
-    if (!running) {
-      await saveSettings(state => ({ ...state, mihomoProfile: profile.id }));
-      setPage("概览");
-      return;
-    }
-    setBusy(true);
-    setConnectionError("");
-    resetDiagnostics();
+    if (!profile || busy || recovering) return;
     try {
-      await invoke("stop_proxy");
-      clearSession();
-      await saveSettings(state => ({ ...state, mihomoProfile: profile.id }));
-      const localPort = proxyPort ?? (await invoke<number>("allocate_stable_port"));
-      const originalMode =
-        profile.mihomoMode ??
-        (profile.parsed.mihomo.mode === "global" || profile.parsed.mihomo.mode === "direct"
-          ? profile.parsed.mihomo.mode
-          : "rule");
-      await invoke("start_mihomo", {
-        config: buildMihomoConfig(profile.parsed.mihomo),
-        port: localPort,
-        mode,
-        routingMode: originalMode,
-        autoReconnect,
-        autoFailover: savedAutoFailover,
-        selections: profile.mihomoSelections,
-        allowLan,
-        bypass: systemProxyBypass,
-        tunIpv6,
-        tunStack,
-        tunStrictRoute,
-      });
-      setRunningOriginal({ id: profile.id, name: profile.name, content: profile.content });
-      setLiveRouting(originalMode);
-      setAppliedRulesKey(currentRulesKey);
-      setPort(localPort);
-      setRunning(true);
-      recordConnectionEvent("切换 Mihomo 原配置", profile.name);
+      await transitionWorkspace({ ...work.workspace, mihomoProfile: profile.id }, "切换 Mihomo 原配置");
       setPage("概览");
-      void checkProxy(localPort, true);
-    } catch (e) {
-      setConnectionError(typeof e === "string" ? e : e instanceof Error ? e.message : "切换原配置失败");
-    } finally {
-      setBusy(false);
-    }
+    } catch (error) { setConnectionError(error instanceof Error ? error.message : String(error)); }
   }
 
   async function switchBackToNodeMode() {
@@ -1350,6 +1372,7 @@ function App() {
   }
 
   async function startActiveWithEntry(entryModeOverride?: EntryMode) {
+    const intent = connectionIntent.current.begin();
     const targetMode = entryModeOverride ?? mode;
     const original = originalProfile?.parsed.mihomo;
     if (!original && !preferred) throw new Error("请先导入并选择节点或原配置");
@@ -1358,6 +1381,7 @@ function App() {
       const originalMode =
         originalProfile.mihomoMode ??
         (original.mode === "global" || original.mode === "direct" ? original.mode : "rule");
+      assertConnectionIntent(intent);
       await invoke("start_mihomo", {
         config: buildMihomoConfig(original),
         port: localPort,
@@ -1372,12 +1396,14 @@ function App() {
         tunStack,
         tunStrictRoute,
       });
+      assertConnectionIntent(intent);
       setRunningOriginal({ id: originalProfile.id, name: originalProfile.name, content: originalProfile.content });
       setLiveRouting(originalMode);
       setAppliedRulesKey(currentRulesKey);
       recordConnectionEvent("连接 Mihomo 原配置", originalProfile.name);
     } else if (preferred) {
       const next = await prepareSession(preferred, localPort);
+      assertConnectionIntent(intent);
       await invoke("start_proxy", {
         config: next.config,
         mode: targetMode,
@@ -1391,6 +1417,7 @@ function App() {
         tunStack,
         tunStrictRoute,
       });
+      assertConnectionIntent(intent);
       session.current = next;
       setRunningNode(preferred);
       setLiveRouting(routingMode);
@@ -1403,27 +1430,14 @@ function App() {
   }
 
   async function switchEntryFromTray(nextEntry: EntryMode) {
-    if (busy || recovering || !work.ready || nextEntry === mode) return;
-    await saveSettings(state => ({ ...state, entryMode: nextEntry }));
-    if (!running) return;
-    setBusy(true);
-    setConnectionError("");
-    resetDiagnostics();
-    try {
-      await invoke("stop_proxy");
-      clearSession();
-      await startActiveWithEntry(nextEntry);
-      recordConnectionEvent("切换接管方式", entryModes.find(item => item.value === nextEntry)?.label ?? nextEntry);
-    } catch (e) {
-      clearSession();
-      setConnectionError(typeof e === "string" ? e : e instanceof Error ? e.message : "切换接管模式失败");
-    } finally {
-      setBusy(false);
-    }
+    if (!work.ready || nextEntry === mode) return;
+    try { await transitionWorkspace({ ...work.workspace, entryMode: nextEntry }, "切换接管方式"); }
+    catch (error) { setConnectionError(error instanceof Error ? error.message : String(error)); }
   }
 
   async function toggleProxy() {
-    if (running || recovering || busy) {
+    const shouldStop = running || recovering || busy;
+    if (shouldStop) {
       connectionIntent.current.cancel();
       selectionGeneration.current += 1;
     }
@@ -1433,7 +1447,7 @@ function App() {
     setRecoveryMessage("");
     try {
       if (!isTauri()) throw new Error("请在桌面应用中连接");
-      if (running || recovering) {
+      if (shouldStop) {
         const stoppedName = runningOriginal?.name || runningNode?.name || "代理会话已停止";
         await invoke("stop_proxy");
         clearSession();
@@ -1448,8 +1462,9 @@ function App() {
     }
   }
 
-  async function reconnectNodeSession(options?: { skipAutoCheck?: boolean; rethrow?: boolean }) {
+  async function reconnectNodeSession(options?: { skipAutoCheck?: boolean; rethrow?: boolean; operation?: number }) {
     if (busy || recovering || !running || runningOriginal || !current) return;
+    const intent = options?.operation ?? connectionIntent.current.begin();
     setBusy(true);
     setConnectionError("");
     resetDiagnostics();
@@ -1458,11 +1473,15 @@ function App() {
       const localPort = proxyPort ?? (await invoke<number>("allocate_stable_port"));
       const next = await prepareSession(current, localPort);
       const previous = session.current;
+      assertConnectionIntent(intent);
       confirmedSession.current = null;
       await invoke("stop_proxy");
       try {
+        assertConnectionIntent(intent);
         await startProxy(next);
+        assertConnectionIntent(intent);
       } catch (failure) {
+        assertConnectionIntent(intent);
         if (previous) {
           try {
             await startProxy(previous);
@@ -1503,7 +1522,7 @@ function App() {
     if (!isTauri() || !running || busy || recovering) throw new Error("请先连接代理，等待当前操作完成。");
     const appliedPort = runningOriginal
       ? await applyOriginalUpdate(undefined, { rethrow: true })
-      : await reconnectNodeSession({ skipAutoCheck: true, rethrow: true });
+      : await reconnectNodeSession({ skipAutoCheck: true, rethrow: true, operation: intent });
     if (!appliedPort) throw new Error("配置未成功应用，请检查连接错误信息。");
     const epoch = diagnosticsEpoch.current;
     try {
@@ -1966,6 +1985,7 @@ function App() {
               />
             )}
 
+            {runtimeNodeChanged && <p className="notice is-warn" role="status">运行节点的订阅参数已变化，待应用；现有连接继续使用上次启动配置。请选择该节点重新连接以应用。</p>}
             {page === "连接" && (
               <ConnectionMonitor
                 telemetry={telemetry}

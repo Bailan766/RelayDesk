@@ -951,22 +951,11 @@ pub fn open_downloaded_update(
     }
 
     let path = candidate.ok_or_else(|| "未找到已下载的更新文件".to_string())?;
-    let is_zip = path
-        .extension()
-        .and_then(|e| e.to_str())
-        .is_some_and(|e| e.eq_ignore_ascii_case("zip"));
-
-    if is_zip {
-        Command::new("explorer")
-            .arg(format!("/select,{}", path.display()))
-            .spawn()
-            .map_err(|_| "无法在文件管理器中定位更新压缩包")?;
-    } else {
-        Command::new("explorer")
-            .arg(&path)
-            .spawn()
-            .map_err(|_| "无法启动已下载的安装程序")?;
-    }
+    // Merely locate a cached package. Installation must re-enter the signed transaction.
+    Command::new("explorer")
+        .arg(format!("/select,{}", path.display()))
+        .spawn()
+        .map_err(|_| "无法在文件管理器中定位更新文件")?;
     Ok(())
 }
 

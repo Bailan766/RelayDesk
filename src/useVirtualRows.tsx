@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 
 export function virtualRange(count: number, top: number, rowHeight: number, height: number, overscan = 4) {
   const start = Math.max(0, Math.floor(top / rowHeight) - overscan);
@@ -7,21 +7,23 @@ export function virtualRange(count: number, top: number, rowHeight: number, heig
 }
 /** Table rows and node lists share a bounded viewport; keyboard focus remains on mounted rows. */
 export function useVirtualRows(count: number, rowHeight: number, resetKey: unknown) {
-  const ref = useRef<HTMLDivElement>(null);
+  const element = useRef<HTMLDivElement | null>(null);
+  const [viewport, setViewport] = useState<HTMLDivElement | null>(null);
+  const ref = useCallback((node: HTMLDivElement | null) => { element.current = node; setViewport(node); }, []);
   const [position, setPosition] = useState({ top: 0, height: 600 });
   useLayoutEffect(() => {
-    if (ref.current) ref.current.scrollTop = 0;
+    if (element.current) element.current.scrollTop = 0;
     setPosition(p => ({ ...p, top: 0 }));
   }, [resetKey]);
   useEffect(() => {
-    const el = ref.current;
+    const el = viewport;
     if (!el) return;
     const update = () => setPosition({ top: el.scrollTop, height: el.clientHeight });
     const observer = new ResizeObserver(update);
     observer.observe(el); el.addEventListener('scroll', update, { passive: true }); update();
     return () => { observer.disconnect(); el.removeEventListener('scroll', update); };
-  }, [count > 0]);
-  return { ref, ...virtualRange(count, position.top, rowHeight, position.height) };
+  }, [viewport]);
+  return { ref, element, ...virtualRange(count, position.top, rowHeight, position.height) };
 }
 export function VirtualNodes<T extends { id: string }>({ items, render, grid = false }: {
   items: readonly T[]; render: (item: T) => ReactNode; grid?: boolean;
@@ -33,7 +35,7 @@ export function VirtualNodes<T extends { id: string }>({ items, render, grid = f
   const range = useVirtualRows(rows, rowHeight, `${items[0]?.id}:${items.length}:${grid}`);
   const sample = useRef<HTMLDivElement>(null);
   useLayoutEffect(() => {
-    const el = range.ref.current;
+    const el = range.element.current;
     if (!el) return;
     const observer = new ResizeObserver(() => setColumns(grid ? Math.max(1, Math.floor((el.clientWidth + 10) / 274)) : 1));
     observer.observe(el);

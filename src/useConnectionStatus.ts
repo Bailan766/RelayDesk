@@ -11,15 +11,16 @@ export type AuthoritativeConnection = {
   failureStage: string | null; recoverable: boolean; attempts: number; reason: string | null;
 };
 export function useConnectionStatus() {
-  const [status, setStatus] = useState<ProxyStatus | null>(null);
+  const [status, setStatus] = useState<(ProxyStatus & { observedAt: number }) | null>(null);
   useEffect(() => {
     if (!isTauri()) return;
     let alive = true;
     let timer: number;
     async function poll() {
       try {
+        const observedAt = Date.now();
         const next = await invoke<ProxyStatus>('proxy_status');
-        if (alive && next.phase !== 'busy') setStatus(next);
+        if (alive && (next.phase !== 'busy' || ['starting','stopping'].includes(next.connection.state))) setStatus({ ...next, observedAt });
       } finally { if (alive) timer = window.setTimeout(() => void poll().catch(() => {}), 500); }
     }
     void poll().catch(() => {});

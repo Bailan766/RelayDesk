@@ -1,4 +1,5 @@
 import type { Workspace } from './workspace';
+import { nodeRevision } from './subscription';
 
 export const schemeFields = ['selected', 'mihomoProfile', 'rules', 'ruleSets', 'mihomoOverride', 'entryMode',
   'routingMode', 'autoReconnect', 'autoFailover', 'selectionStrategy', 'tunIpv6', 'tunStack',
@@ -45,4 +46,22 @@ export function switchScheme(workspace: Workspace, id: string): Workspace {
   const subscriptions = next.subscriptions.map(s => subscriptionSelections?.[s.id]
     ? { ...s, mihomoSelections: subscriptionSelections[s.id].selections, mihomoMode: subscriptionSelections[s.id].mode } : s);
   return { ...next, ...fields, subscriptions, activeSchemeId: id };
+}
+
+/** Preserve unrelated saves completed while core validation or connection checks were pending. */
+export function commitWorkspaceTransition(current: Workspace, baseline: Workspace, target: Workspace): Workspace {
+  if (current.activeSchemeId !== baseline.activeSchemeId || schemeFields.some(key => JSON.stringify(current[key]) !== JSON.stringify(baseline[key]))) {
+    throw Error('配置在切换期间已变化，请重试；本次连接将恢复');
+  }
+  const selectedNode = target.subscriptions.flatMap(s => s.parsed.nodes).find(n => n.id === target.selected);
+  if (selectedNode) {
+    const refreshed = current.subscriptions.flatMap(s => s.parsed.nodes).find(n => n.id === selectedNode.id);
+    if (!refreshed || nodeRevision(refreshed) !== nodeRevision(selectedNode)) throw Error('节点在切换期间已刷新，请重试');
+  }
+  const original = target.subscriptions.find(s => s.id === target.mihomoProfile);
+  if (original && current.subscriptions.find(s => s.id === original.id)?.content !== original.content) throw Error('原配置在切换期间已刷新，请重试');
+  const base = current.activeSchemeId === target.activeSchemeId ? current : switchScheme(current, target.activeSchemeId);
+  const fields = captureScheme(target);
+  const { subscriptionSelections: _choices, ...configuration } = fields;
+  return { ...base, ...configuration };
 }

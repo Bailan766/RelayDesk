@@ -770,7 +770,7 @@ export function SettingsPage({
               <div className="update-card-actions">
                 {updater.lastResult.status === "failed" && updater.lastResult.installerPath && (
                   <button type="button" className="mini-btn is-primary" onClick={() => void updater.openDownloadedUpdate()}>
-                    打开下载文件
+                    定位下载文件
                   </button>
                 )}
                 {updater.lastResult.logPath && (
