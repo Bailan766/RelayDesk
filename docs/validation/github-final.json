@@ -1,0 +1,12 @@
+{
+  "runId": 47326052783,
+  "commit": "416f70a181ead78145425c6c25278eb1284fcad9",
+  "conclusion": "success",
+  "frontendPassed": 73,
+  "frontendSkipped": 2,
+  "rustPassed": 38,
+  "installerSmoke": "passed",
+  "portableUpgrade": {"from":"1.8.0","to":"2.0.0","startupConfirmed":true,"rollbackHashesMatch":true,"oldFiles":12},
+  "installerUpgrade": {"from":"1.8.0","to":"2.0.0","startupConfirmed":true,"rollbackHashesMatch":true,"oldFiles":13},
+  "formalRelease": "blocked pending full acceptance including continuous 24 hour soak"
+}

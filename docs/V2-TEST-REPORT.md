@@ -1,15 +1,15 @@
 # RelayDesk v2.0.0 验收记录
 
-日期：2026-12-04。目标为一次完整正式发布。**本报告当前仍有未完成验收项，不能据此声明 v2.0.0 已正式交付。**
+更新日期：2026-12-05（Asia/Singapore）；执行记录始于 2026-12-04。目标为一次完整正式发布。**本报告当前仍有未完成验收项，不能据此声明 v2.0.0 已正式交付。**
 
 ## 已观察的结果
 
 | 项目 | 证据与结果 |
 | --- | --- |
 | 原始基线 | D:/RelayDesk，140 个源码文件的逐文件 SHA-256 已保存。基线 npm test：47 通过、16 跳过。原有未提交更新器包含在基线中。 |
-| 本机前端 | npm test：59 通过、16 因原生资源环境变量未设置而跳过。npm run build：版本一致性检查、TypeScript 和 Vite 生产构建通过。 |
+| 本机前端 | 最终功能源码 npm test：59 通过、16 因原生资源环境变量未设置而跳过。npm run build：版本一致性检查、TypeScript 和 Vite 生产构建通过。 |
 | 格式与补丁 | cargo fmt --check、git diff --check 通过。PowerShell 辅助程序按 UTF-8 读取后语法检查通过；辅助程序交接时显式写入 BOM 以兼容 Windows PowerShell 5.1。 |
-| GitHub Windows 检查点 | 提交 22835ac147883d5d9198274b0a8bc8a8fcad21c3，工作流 47323178914 成功。前端 73 通过、2 跳过；Rust 38 通过。安装后的 Mihomo、WireGuard、TUN、恢复、故障回退及系统代理保留专项检查通过。 |
+| GitHub Windows 检查点 | 最终功能源码提交 416f70a181ead78145425c6c25278eb1284fcad9，工作流 47326052783 成功。前端 73 通过、2 跳过；Rust 38 通过。安装后的 Mihomo、WireGuard、TUN、恢复、故障回退及系统代理保留专项检查通过。 |
 | 真实旧版本升级 | 同一 GitHub 工作流下载真实 v1.8.0 发布包，安装版和便携版均升级至 2.0.0，并收到目标程序启动回执。便携版 12 个旧文件、安装版 13 个旧文件在回滚后摘要全部一致。 |
 | 更新辅助程序 | 成功替换、复制中途故障注入、启动未确认、缺失主程序、ZIP 路径越界、文件占用共 6 个场景通过；每个场景核对旧文件摘要。启动未确认状态为 recovery_available，未伪报成功。 |
 | Ed25519 | 发布脚本测试验证真实签名、修改版本后的签名拒绝、公钥不匹配拒绝、清单文件摘要。Rust 测试覆盖合法签名、错误密钥、内容修改和过大/无效清单。 |
@@ -21,7 +21,7 @@
 | 界面 | 浏览器检查了方案创建与切换、浅色/深色、700 px 视口、末尾节点搜索；未观察到横向溢出。高 DPI 原生窗口与完整键盘矩阵未完成。 |
 | 工程回滚 | 同一输入命令：基线输出 version=1.8.0、schemeMigration=false；改造输出 2.0.0、true；执行 ROLLBACK.sh 后输出恢复 1.8.0、false。140 个旧文件摘要一致，补丁可逐字节重建候选源码。 |
 
-后续修复还在执行最终完整 GitHub 构建；上面的 GitHub 结果仅适用于明确列出的检查点，不自动覆盖后来的改动。
+最终功能源码已逐文件与 GitHub 成功构建提交 416f70a181ead78145425c6c25278eb1284fcad9 比对，未发现不一致。后续仅更新报告与交付记录，不把文档更新当作新增功能验收。
 
 ## 尚未完成的正式验收
 
@@ -51,4 +51,9 @@
 - 命令证据：D:/RelayDesk-v2.0-transaction/VERIFICATION.txt。
 - 自包含工程回滚：D:/RelayDesk-v2.0-transaction/ROLLBACK.sh。
 - GitHub 开发分支：codex/relaydesk-v2；原 main 与现有发布版本没有替换。
-- 恢复说明：V2-RECOVERY.md。正式发布清单签名与 Windows Authenticode 签名分开记录，当前没有声称 Authenticode 证书签名完成。
+- 恢复说明：V2-RECOVERY.md。
+- 本地安装包：D:/RelayDesk-v2.0-transaction/DELIVERY/relaydesk-windows-x64-setup.exe，47,316,587 字节，SHA-256：7528bd28d8679da872da8e02e5c5151feebe0d9e3bb499205d4c330444637f6a。
+- 本地便携包：D:/RelayDesk-v2.0-transaction/DELIVERY/relaydesk-windows-x64-portable.zip，70,029,407 字节，SHA-256：fae756018cd5886054c565086e16c9d738c5cce33fc56d08309f4972f49f3efa。
+- update-manifest.json 的 Ed25519 签名已用源码内置公钥在本机独立验证。包长度与摘要匹配，ZIP 12 个文件 CRC 检查通过。
+- Windows Authenticode 实测状态为 NotSigned；这与已验证的 Ed25519 更新清单签名是两项独立结果。
+- 源码压缩包、清单、校验文件、报告与恢复说明统一放在 DELIVERY 目录。
