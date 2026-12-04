@@ -1056,9 +1056,13 @@ pub async fn download_and_install_update(
 
         let mut completed_download = false;
         let mut last_error = String::from("下载更新失败，请检查网络或切换下载线路");
-        let total_routes = routes.len();
-
-        for (route_idx, route) in routes.into_iter().enumerate() {
+        // Retry an anomalous response on the same route once, preserving its checkpoint.
+        let total_routes = routes.len() * 2;
+        for (route_idx, route) in routes
+            .into_iter()
+            .flat_map(|route| [route.clone(), route])
+            .enumerate()
+        {
             if updater_state.is_cancelled() {
                 return Err("已取消更新下载".into());
             }
@@ -1312,6 +1316,10 @@ pub async fn download_and_install_update(
             let _ = file.flush();
             drop(file);
 
+            if !route_failed && expected_size.is_some_and(|size| downloaded < size) {
+                last_error = format!("{} 提前结束传输，已保留断点", route.label);
+                continue;
+            }
             if !route_failed {
                 match verify_file_integrity(&part_path, kind, expected.as_deref(), expected_size) {
                     Ok((size, verified)) => {

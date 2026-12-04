@@ -1,0 +1,28 @@
+import { expect, it } from 'vitest';
+import { mkdtempSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { resolve, join } from 'node:path';
+import { spawnSync } from 'node:child_process';
+import { createPublicKey, verify, createHash } from 'node:crypto';
+it('signs exact release metadata and refuses a key that differs from the bundled public key', () => {
+  const root=mkdtempSync(join(tmpdir(),'relaydesk-manifest-'));
+  mkdirSync(join(root,'src-tauri'));
+  const script=resolve('scripts/sign-update.mjs');
+  const privateKey=join(root,'publisher.pem');
+  const publicKey=join(root,'src-tauri/update-public-key.hex');
+  expect(spawnSync(process.execPath,[script,'init',privateKey,publicKey],{cwd:root}).status).toBe(0);
+  const installer=join(root,'relaydesk-windows-x64-setup.exe');
+  const portable=join(root,'relaydesk-windows-x64-portable.zip');
+  writeFileSync(installer,Buffer.alloc(1048576,1));writeFileSync(portable,Buffer.alloc(1048576,2));
+  const output=join(root,'update-manifest.json');
+  const run=()=>spawnSync(process.execPath,[script,'sign','2.0.0',privateKey,output,installer,portable],{cwd:root});
+  expect(run().status).toBe(0);
+  const envelope=JSON.parse(readFileSync(output,'utf8'));
+  expect(verify(null,Buffer.from(envelope.payload),createPublicKey(readFileSync(privateKey)),Buffer.from(envelope.signature,'hex'))).toBe(true);
+  expect(verify(null,Buffer.from(envelope.payload.replace('2.0.0','3.0.0')),createPublicKey(readFileSync(privateKey)),Buffer.from(envelope.signature,'hex'))).toBe(false);
+  const manifest=JSON.parse(envelope.payload);
+  expect(manifest.assets[0].sha256).toBe(createHash('sha256').update(readFileSync(installer)).digest('hex'));
+  expect(manifest.assets[1].kind).toBe('portable');
+  writeFileSync(publicKey,'00'.repeat(32));
+  expect(run().status).not.toBe(0);
+});

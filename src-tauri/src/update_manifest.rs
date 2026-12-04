@@ -83,6 +83,46 @@ pub fn verify(raw: &[u8], public_key: &str) -> Result<Manifest, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use ed25519_dalek::{Signer, SigningKey};
+    fn fixture(version: &str) -> (Vec<u8>, String) {
+        let key = SigningKey::from_bytes(&[7; 32]);
+        let payload = serde_json::json!({"schemaVersion":1,"version":version,"platform":"windows-x64","assets":[
+            {"kind":"installer","name":"relaydesk-windows-x64-setup.exe","size":1048576,"sha256":"00".repeat(32)},
+            {"kind":"portable","name":"relaydesk-windows-x64-portable.zip","size":1048576,"sha256":"11".repeat(32)}
+        ]}).to_string();
+        let signature = key
+            .sign(payload.as_bytes())
+            .to_bytes()
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect::<String>();
+        let raw = serde_json::json!({"payload":payload,"signature":signature})
+            .to_string()
+            .into_bytes();
+        let public = key
+            .verifying_key()
+            .to_bytes()
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect();
+        (raw, public)
+    }
+    #[test]
+    fn accepts_publisher_signature_and_rejects_mutated_version_or_wrong_key() {
+        let (raw, public) = fixture("2.0.0");
+        assert_eq!(verify(&raw, &public).unwrap().version, "2.0.0");
+        let mutated = String::from_utf8(raw.clone())
+            .unwrap()
+            .replace("2.0.0", "9.0.0");
+        assert!(verify(mutated.as_bytes(), &public).is_err());
+        let other = SigningKey::from_bytes(&[8; 32])
+            .verifying_key()
+            .to_bytes()
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect::<String>();
+        assert!(verify(&raw, &other).is_err());
+    }
     #[test]
     fn rejects_unsigned_and_oversized_manifests() {
         let key = "00".repeat(32);

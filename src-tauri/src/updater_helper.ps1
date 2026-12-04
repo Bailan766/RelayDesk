@@ -82,7 +82,7 @@ try {
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $MyInvocation.MyCommand.Path
 $target = [IO.File]::ReadAllText((Join-Path $root 'target.txt'))
-$original = @(Get-Content -LiteralPath (Join-Path $root 'inventory.json') -Raw | ConvertFrom-Json)
+$original = Get-Content -LiteralPath (Join-Path $root 'inventory.json') -Raw | ConvertFrom-Json
 if (!(Test-Path -LiteralPath (Join-Path $root 'files\relaydesk.exe'))) { throw 'Recovery source missing' }
 foreach ($item in Get-ChildItem -LiteralPath $target -Recurse -Force) {
  if ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) { throw 'Target contains reparse points' }

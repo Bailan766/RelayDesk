@@ -21,6 +21,9 @@ if (command === 'init') {
   });
   const payload = JSON.stringify({ schemaVersion: 1, version, platform: 'windows-x64', assets });
   const key = createPrivateKey(readFileSync(privatePath));
+  const pinnedKey = readFileSync(resolve('src-tauri/update-public-key.hex'), 'utf8').trim();
+  const actualKey = createPublicKey(key).export({ type: 'spki', format: 'der' }).subarray(-32).toString('hex');
+  if (pinnedKey !== actualKey) throw Error('Signing key does not match the public key compiled into this client');
   const signature = sign(null, Buffer.from(payload), key).toString('hex');
   if (!verify(null, Buffer.from(payload), createPublicKey(key), Buffer.from(signature, 'hex'))) throw Error('Self verification failed');
   writeFileSync(outputPath, JSON.stringify({ payload, signature }, null, 2) + '\n');

@@ -1135,6 +1135,8 @@ impl Supervisor {
                 timestamp,
                 level,
                 message,
+                session_id: None,
+                operation_id: 0,
             });
         }
     }

@@ -841,7 +841,7 @@ export function SettingsPage({
                       <option key={opt.value} value={opt.value}>{opt.label}</option>
                     ))}
                   </select>
-                  {updater.installing ? (
+                  {updater.installing && updater.progress?.canCancel !== false ? (
                     <button
                       type="button"
                       className="mini-btn"
@@ -850,7 +850,7 @@ export function SettingsPage({
                     >
                       {updater.cancelling ? "正在取消…" : "取消更新"}
                     </button>
-                  ) : (
+                  ) : !updater.installing ? (
                     info.downloadUrl && (
                       <button
                         type="button"
@@ -860,7 +860,7 @@ export function SettingsPage({
                         {info.cachedReady ? "校验并立即安装" : "一键下载并更新"}
                       </button>
                     )
-                  )}
+                  ) : <span role="status">安装交接中</span>}
                   <button
                     type="button"
                     className="mini-btn"
