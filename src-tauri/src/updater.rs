@@ -862,7 +862,18 @@ pub fn open_release_page(url: String) -> Result<(), String> {
 }
 
 #[tauri::command]
-pub fn cancel_app_update(updater_state: tauri::State<'_, UpdaterState>) -> Result<(), String> {
+pub fn cancel_app_update(
+    task_id: Option<String>,
+    updater_state: tauri::State<'_, UpdaterState>,
+) -> Result<(), String> {
+    if task_id.is_some_and(|id| {
+        updater_state
+            .task_id
+            .lock()
+            .map_or(true, |current| *current != id)
+    }) {
+        return Err("更新任务已变化，已忽略旧取消请求".into());
+    }
     if !updater_state.can_cancel.load(Ordering::Acquire) {
         return Err("安装交接已经开始，当前阶段不能取消".into());
     }
@@ -962,6 +973,7 @@ pub fn open_downloaded_update(
 #[tauri::command]
 #[allow(clippy::too_many_arguments)]
 pub async fn download_and_install_update(
+    task_id: Option<String>,
     download_url: String,
     expected_sha256: Option<String>,
     route_mode: Option<String>,
@@ -973,6 +985,10 @@ pub async fn download_and_install_update(
     updater_state: tauri::State<'_, UpdaterState>,
 ) -> Result<bool, String> {
     let _run_guard = updater_state.try_begin()?;
+    if let Some(id) = task_id {
+        uuid::Uuid::parse_str(&id).map_err(|_| "更新任务标识无效")?;
+        *updater_state.task_id.lock().map_err(|_| "更新任务不可用")? = id;
+    }
 
     let (relaunch_exe, detected_kind) = current_install_dir_and_kind();
     let kind = InstallKind::from_opt(install_kind.as_deref()).unwrap_or(detected_kind);
@@ -1171,22 +1187,25 @@ pub async fn download_and_install_update(
                 .and_then(|v| v.to_str().ok())
                 .and_then(parse_content_range_start_and_total);
 
-            let resume_accepted = existing_len > 0
-                && status == reqwest::StatusCode::PARTIAL_CONTENT
-                && content_range.is_some_and(|(start, total)| {
-                    start == existing_len && expected_size.is_none_or(|exp| total == exp)
-                });
-
-            // Never consume a mismatched partial body and never destroy a valid checkpoint.
-            if status == reqwest::StatusCode::PARTIAL_CONTENT && !resume_accepted {
-                let initial_partial = existing_len == 0
-                    && content_range
-                        .is_some_and(|(start, total)| start == 0 && expected_size == Some(total));
-                if !initial_partial {
-                    last_error = format!("{} 返回异常 206，已保留原断点", route.label);
-                    continue;
-                }
+            let action = crate::download_protocol::response_action(
+                status.as_u16(),
+                existing_len,
+                response
+                    .headers()
+                    .get(reqwest::header::CONTENT_RANGE)
+                    .and_then(|v| v.to_str().ok()),
+                expected_size.ok_or("签名清单缺少文件长度")?,
+                response.content_length(),
+            );
+            if action == crate::download_protocol::ResumeAction::PreserveAndRetry {
+                last_error = format!("{} 返回异常 206，已保留原断点", route.label);
+                continue;
             }
+            if action == crate::download_protocol::ResumeAction::Reject {
+                last_error = "下载源返回非预期响应".into();
+                continue;
+            }
+            let resume_accepted = action == crate::download_protocol::ResumeAction::Append;
             let (mut downloaded, mut file) = if resume_accepted {
                 let f = OpenOptions::new()
                     .create(true)

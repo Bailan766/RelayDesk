@@ -42,6 +42,7 @@ export function useAppUpdater(): AppUpdaterController {
 
   const checkingRef = useRef(false);
   const installingRef = useRef(false);
+  const taskIdRef = useRef<string>();
 
   const checkForUpdate = useCallback(async (silent = false) => {
     if (!isTauri() || checkingRef.current) return;
@@ -77,17 +78,22 @@ export function useAppUpdater(): AppUpdaterController {
     let unlisten: (() => void) | undefined;
 
     void listen<UpdateDownloadProgress>("update-download-progress", event => {
-      if (active) setProgress(event.payload);
+      if (active && taskIdRef.current === event.payload.taskId) setProgress(event.payload);
     }).then(fn => {
       if (active) unlisten = fn;
       else fn();
     });
 
-    void invoke<LastUpdateResult | null>("get_last_update_result")
-      .then(result => {
-        if (active && result) setLastResult(result);
-      })
-      .catch(() => {});
+    let resultTimer: number;
+    async function readResult() {
+      try {
+        const result = await invoke<LastUpdateResult | null>('get_last_update_result');
+        if (!active) return;
+        if (result) setLastResult(result);
+        if (result?.status === 'pending_confirmation') resultTimer = window.setTimeout(readResult, 1500);
+      } catch { /* Keep the previous observed result. */ }
+    }
+    void readResult();
 
     const timer = window.setTimeout(() => {
       if (active) void checkForUpdate(true);
@@ -96,6 +102,7 @@ export function useAppUpdater(): AppUpdaterController {
     return () => {
       active = false;
       window.clearTimeout(timer);
+      window.clearTimeout(resultTimer);
       unlisten?.();
     };
   }, [checkForUpdate]);
@@ -105,6 +112,7 @@ export function useAppUpdater(): AppUpdaterController {
       if (!isTauri() || !info?.downloadUrl || installingRef.current) return;
       const mode = overrideMode ?? routeMode;
       installingRef.current = true;
+      const taskId = crypto.randomUUID(); taskIdRef.current = taskId;
       setInstalling(true);
       setCancelling(false);
       setError("");
@@ -119,6 +127,7 @@ export function useAppUpdater(): AppUpdaterController {
       });
       try {
         await invoke<boolean>("download_and_install_update", {
+          taskId,
           downloadUrl: info.downloadUrl,
           expectedSha256: info.expectedSha256 ?? null,
           routeMode: mode,
@@ -148,7 +157,7 @@ export function useAppUpdater(): AppUpdaterController {
     if (!isTauri() || !installingRef.current || progress?.canCancel === false) return;
     setCancelling(true);
     try {
-      await invoke("cancel_app_update");
+      await invoke("cancel_app_update", { taskId: taskIdRef.current });
     } catch {
       setCancelling(false);
     }

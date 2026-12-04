@@ -181,6 +181,8 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
+          node scripts/verify-release-acceptance.mjs
+          if ($LASTEXITCODE -ne 0) { throw 'Formal v2 release acceptance is incomplete' }
           $args = @('release', 'create', $env:GITHUB_REF_NAME, 'relaydesk-windows-x64-setup.exe', 'relaydesk-windows-x64-portable.zip', 'update-manifest.json', 'SHA256SUMS.txt', '--title', "RelayDesk $env:GITHUB_REF_NAME", '--notes-file', 'RELEASE_NOTES.md')
           if ($env:GITHUB_REF_NAME -match '-') { $args += '--prerelease' }
           & gh @args

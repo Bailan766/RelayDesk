@@ -3,6 +3,7 @@ import { once } from "node:events";
 import { connect, createServer, type Server, type Socket } from "node:net";
 import { setTimeout as delay } from "node:timers/promises";
 import { expect, it } from "vitest";
+import { basename } from 'node:path';
 import { buildSessionConfig } from "./config";
 import { parseSubscription } from "./subscription";
 
@@ -20,13 +21,13 @@ async function availablePorts(count: number): Promise<number[]> {
 }
 
 async function waitForListener(port: number) {
-  for (let attempt = 0; attempt < 40; attempt++) {
+  for (let attempt = 0; attempt < 150; attempt++) {
     const socket = connect(port, "127.0.0.1");
     try {
       await once(socket, "connect");
       return;
     } catch {
-      await delay(75);
+      await delay(100);
     } finally {
       socket.destroy();
     }
@@ -67,6 +68,10 @@ it.skipIf(!core)("switches loaded nodes and routing modes on live traffic", asyn
     socket.on("error", error => { if (!closing) peerFailures.push(error); });
     socket.pipe(socket);
   });
+  const processServer = createServer(socket => {
+    peers.add(socket); socket.once('close', () => peers.delete(socket));
+    socket.on('error', () => {}); socket.pipe(socket);
+  });
   const sockets: Socket[] = [];
   const children: ChildProcess[] = [];
   const coreErrors: string[] = [];
@@ -82,6 +87,7 @@ it.skipIf(!core)("switches loaded nodes and routing modes on live traffic", asyn
 
   try {
     const target = await open(server);
+    const processTarget = await open(processServer);
     const [firstNode, secondNode, vmessPort, trojanPort, shadowsocksPort, mixed, api] = await availablePorts(7);
     start({
       inbounds: [...[firstNode, secondNode].map((port, index) => ({
@@ -107,6 +113,7 @@ it.skipIf(!core)("switches loaded nodes and routing modes on live traffic", asyn
     start({ ...config, route: { ...config.route, rules: [
       { clash_mode: "direct", outbound: "direct" },
       { clash_mode: "global", outbound: "proxy" },
+      { process_name: [basename(process.execPath)], port: [processTarget], outbound: 'direct' },
       ...config.route.rules,
       { clash_mode: "rule", outbound: "proxy" },
     ] }, experimental: { clash_api: {
@@ -126,13 +133,13 @@ it.skipIf(!core)("switches loaded nodes and routing modes on live traffic", asyn
     expect(ready).toBe(true);
     await waitForListener(mixed);
 
-    async function tunnel(host = "127.0.0.1"): Promise<Socket> {
+    async function tunnel(host = "127.0.0.1", destinationPort = target): Promise<Socket> {
       const socket = connect(mixed, "127.0.0.1");
       sockets.push(socket);
       await once(socket, "connect");
       socket.on("error", () => {});
       const headers = read(socket, value => value.includes("\r\n\r\n"));
-      socket.write(`CONNECT ${host}:${target} HTTP/1.1\r\nHost: ${host}:${target}\r\n\r\n`);
+      socket.write(`CONNECT ${host}:${destinationPort} HTTP/1.1\r\nHost: ${host}:${destinationPort}\r\n\r\n`);
       expect(await headers).toMatch(/^HTTP\/1\.1 200/);
       return socket;
     }
@@ -175,6 +182,13 @@ it.skipIf(!core)("switches loaded nodes and routing modes on live traffic", asyn
     }[] };
     const matching = after.connections.find(connection => connection.metadata.sourcePort === String(pinned.localPort));
     expect(matching).toMatchObject({ chains: ["node-1"], rule: expect.stringContaining("ip_cidr") });
+    const processConnection = await tunnel('127.0.0.1', processTarget);
+    await echo(processConnection, 'process-rule');
+    const processSnapshot = await (await controller('/connections')).json() as { connections: {
+      metadata: { sourcePort: string }; chains: string[]; rule: string;
+    }[] };
+    const processMatch = processSnapshot.connections.find(c => c.metadata.sourcePort === String(processConnection.localPort));
+    expect(processMatch).toMatchObject({ chains: ['direct'], rule: expect.stringContaining('process_name') });
     await expect(tunnel("blocked.test").then(socket => echo(socket, "blocked"))).rejects.toThrow();
     expect(peerFailures).toEqual([]);
   } catch (error) {
@@ -184,6 +198,7 @@ it.skipIf(!core)("switches loaded nodes and routing modes on live traffic", asyn
     sockets.forEach(socket => socket.destroy());
     peers.forEach(socket => socket.destroy());
     server.close();
+    processServer.close();
     for (const child of children) {
       if (child.exitCode === null && child.signalCode === null) {
         const stopped = once(child, "exit");
@@ -192,4 +207,4 @@ it.skipIf(!core)("switches loaded nodes and routing modes on live traffic", asyn
       }
     }
   }
-}, 15_000);
+}, 45_000);

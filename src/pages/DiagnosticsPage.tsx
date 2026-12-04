@@ -55,7 +55,8 @@ function DnsMonitorPanel({ running, recovering }: { running: boolean; recovering
   const [domainInput, setDomainInput] = useState("api.openai.com");
   const [upstream, setUpstream] = useState("https://1.1.1.1/dns-query");
   const probeEpoch = useRef(0);
-  useEffect(() => { probeEpoch.current++; setReport(undefined); setProbing(false); }, [running, recovering]);
+  const dnsTask = useRef<string>();
+  useEffect(() => { probeEpoch.current++; setReport(undefined); setProbing(false); return () => { probeEpoch.current++; if (dnsTask.current) void invoke("cancel_network_diagnostics", { taskId: dnsTask.current }); }; }, [running, recovering]);
   const [qtype, setQtype] = useState<"A" | "AAAA">("A");
   const [probing, setProbing] = useState(false);
   const [probeError, setProbeError] = useState("");
@@ -90,18 +91,20 @@ function DnsMonitorPanel({ running, recovering }: { running: boolean; recovering
   async function runProbe() {
     if (!isTauri() || probing) return;
     const epoch = ++probeEpoch.current;
+    const taskId = crypto.randomUUID(); dnsTask.current = taskId;
     setProbing(true);
     setProbeError("");
     try {
       const result = await invoke<DnsProbeReport>("probe_dns_resolution", {
         domain: domainInput,
-        qtype, upstream,
+        qtype, upstream, taskId,
       });
       if (epoch === probeEpoch.current) setReport(result);
     } catch (e) {
       if (epoch === probeEpoch.current) setProbeError(typeof e === "string" ? e : "DNS 对比查询失败");
     } finally {
       if (epoch === probeEpoch.current) setProbing(false);
+      if (dnsTask.current === taskId) dnsTask.current = undefined;
     }
   }
 
@@ -140,6 +143,7 @@ function DnsMonitorPanel({ running, recovering }: { running: boolean; recovering
             {probing && <Loader2 size={12} className="spin" />}
             {probing ? "探测中…" : "查询对比"}
           </button>
+          {probing && <button type="button" className="mini-btn" onClick={() => { probeEpoch.current++; setProbing(false); if (dnsTask.current) void invoke("cancel_network_diagnostics", { taskId: dnsTask.current }); }}>取消查询</button>}
         </form>
         {probeError && <p className="error" role="alert">{probeError}</p>}
         {report && (

@@ -11,6 +11,7 @@ use std::{
 use tauri::{Emitter, Manager};
 mod connection_state;
 mod diagnostics;
+mod download_protocol;
 mod failover;
 mod hotkeys;
 mod logs;
@@ -382,8 +383,24 @@ struct DnsProbeReport {
 #[tauri::command]
 async fn probe_dns_resolution(
     domain: String,
-    upstream: Option<String>,
     qtype: Option<String>,
+    upstream: Option<String>,
+    task_id: Option<String>,
+    state: tauri::State<'_, ProxyState>,
+    diagnostics: tauri::State<'_, diagnostics::DiagnosticsState>,
+) -> Result<DnsProbeReport, String> {
+    let id = task_id.unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
+    diagnostics
+        .run(
+            id,
+            probe_dns_resolution_impl(domain, qtype, upstream, state),
+        )
+        .await
+}
+async fn probe_dns_resolution_impl(
+    domain: String,
+    qtype: Option<String>,
+    upstream: Option<String>,
     state: tauri::State<'_, ProxyState>,
 ) -> Result<DnsProbeReport, String> {
     let upstream = upstream.unwrap_or_else(|| "https://1.1.1.1/dns-query".into());

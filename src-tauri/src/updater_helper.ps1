@@ -105,10 +105,27 @@ foreach ($item in $original) {
  Copy-Item -LiteralPath (Join-Path $root ('files\' + $item.name)) -Destination $dest -Force
  if ((Get-FileHash -LiteralPath $dest).Hash -ne $item.sha256) { throw 'Restored hash mismatch' }
 }
+if (Test-Path -LiteralPath (Join-Path $root 'workspace-target.txt')) {
+ $data = [IO.File]::ReadAllText((Join-Path $root 'workspace-target.txt'))
+ if (!(Test-Path -LiteralPath $data)) { New-Item -ItemType Directory -Path $data -Force | Out-Null }
+ foreach ($item in Get-ChildItem -LiteralPath $data -Recurse -Force) {
+  if ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) { throw 'Workspace contains reparse points' }
+ }
+ # Keep any data created after upgrading before restoring the old schema.
+ $later = Join-Path $root ('workspace-after-update-' + [guid]::NewGuid().ToString('N'))
+ New-Item -ItemType Directory -Path $later | Out-Null
+ foreach ($item in Get-ChildItem -LiteralPath $data -Force) { Copy-Item -LiteralPath $item.FullName -Destination $later -Recurse -Force }
+ foreach ($name in @('relaydesk.db','relaydesk.db-wal','relaydesk.db-shm')) {
+  $file = Join-Path $data $name
+  if (Test-Path -LiteralPath $file -PathType Leaf) { Remove-Item -LiteralPath $file -Force }
+ }
+ foreach ($item in Get-ChildItem -LiteralPath (Join-Path $root 'workspace') -Force) { Copy-Item -LiteralPath $item.FullName -Destination $data -Recurse -Force }
+}
 '@
   [IO.File]::WriteAllText((Join-Path $transaction 'restore.ps1'), $restoreScript, [Text.UTF8Encoding]::new($true))
   if ($env:RELAYDESK_DATA_DIR -and (Test-Path -LiteralPath $env:RELAYDESK_DATA_DIR)) {
     Copy-Tree $env:RELAYDESK_DATA_DIR (Join-Path $transaction 'workspace')
+    [IO.File]::WriteAllText((Join-Path $transaction 'workspace-target.txt'), [IO.Path]::GetFullPath($env:RELAYDESK_DATA_DIR), [Text.UTF8Encoding]::new($false))
   }
   $backupReady = $true
   $phase = 'replacing-files'; $mutated = $true

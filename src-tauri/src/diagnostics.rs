@@ -44,6 +44,30 @@ struct Task {
 pub struct DiagnosticsState {
     tasks: Mutex<HashMap<String, Arc<Task>>>,
 }
+impl DiagnosticsState {
+    pub async fn run<T>(
+        &self,
+        id: String,
+        future: impl Future<Output = Result<T, String>>,
+    ) -> Result<T, String> {
+        if uuid::Uuid::parse_str(&id).is_err() {
+            return Err("任务标识无效".into());
+        }
+        let task = Arc::new(Task::default());
+        {
+            let mut map = self.tasks.lock().map_err(|_| "诊断任务不可用")?;
+            if map.len() >= 4 || map.contains_key(&id) {
+                return Err("任务已达上限或重复".into());
+            }
+            map.insert(id.clone(), task.clone());
+        }
+        let _guard = TaskGuard { state: self, id };
+        tokio::select! {
+            _=task.notify.notified()=>Err("诊断已取消".into()),
+            result=tokio::time::timeout(Duration::from_secs(20),future)=>result.map_err(|_|"诊断超时".to_string())?,
+        }
+    }
+}
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Layer {
@@ -79,7 +103,7 @@ pub fn cancel_network_diagnostics(task_id: String, state: tauri::State<'_, Diagn
     if let Ok(tasks) = state.tasks.lock() {
         if let Some(task) = tasks.get(&task_id) {
             task.cancelled.store(true, Ordering::Release);
-            task.notify.notify_waiters();
+            task.notify.notify_one();
         }
     }
 }

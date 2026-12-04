@@ -1,0 +1,17 @@
+{
+  "date": "2026-12-04",
+  "machine": {
+    "cpu": "Intel Core i7-4710HQ @ 2.50GHz",
+    "logicalProcessors": 8,
+    "memoryGiB": 15.89,
+    "platform": "Windows x64"
+  },
+  "mode": "Vite development React application; input handler to React layout commit",
+  "dataset": 5000,
+  "trials": 40,
+  "p95Ms": 40.30000000074506,
+  "maxMs": 40.90000000037253,
+  "initialRenderedRows": 10,
+  "searches": "4900 through 4939",
+  "notes": "Actual app filtering, sorting and list update measured through browser User Timing. This is not a 24 hour soak or 1000 live connections acceptance."
+}

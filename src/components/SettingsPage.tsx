@@ -783,6 +783,10 @@ export function SettingsPage({
                 </button>
               </div>
             </div>
+            {updater.lastResult.failureStage && <small>阶段：{updater.lastResult.failureStage}</small>}
+            {updater.lastResult.rollbackPath && <div style={{ overflowWrap: 'anywhere' }}>
+              <small>退出应用后可运行恢复脚本：</small><code>{updater.lastResult.rollbackPath}</code>
+            </div>}
           </div>
         )}
         {updater.feedback && <div className="notice" role="status" style={{ marginBottom: 12 }}>{updater.feedback}</div>}
