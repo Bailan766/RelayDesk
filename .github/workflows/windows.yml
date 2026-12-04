@@ -3,6 +3,7 @@ on:
   push:
     branches:
       - main
+      - codex/relaydesk-v2
     tags:
       - 'v*'
   pull_request:
@@ -96,6 +97,20 @@ jobs:
           Copy-Item THIRD_PARTY_NOTICES.md release/
           Compress-Archive -Path release/* -DestinationPath relaydesk-windows-x64-portable.zip
           Copy-Item src-tauri/target/release/bundle/nsis/*-setup.exe relaydesk-windows-x64-setup.exe
+      - name: Sign update manifest
+        if: github.event_name != 'pull_request'
+        shell: pwsh
+        env:
+          UPDATE_SIGNING_KEY: ${{ secrets.RELAYDESK_UPDATE_SIGNING_KEY }}
+        run: |
+          if (!$env:UPDATE_SIGNING_KEY) { throw 'Missing publisher Ed25519 signing key' }
+          $keyPath = Join-Path $env:RUNNER_TEMP 'relaydesk-update-key.pem'
+          [IO.File]::WriteAllText($keyPath, $env:UPDATE_SIGNING_KEY)
+          try {
+            $version = (Get-Content package.json -Raw | ConvertFrom-Json).version
+            node scripts/sign-update.mjs sign $version $keyPath update-manifest.json relaydesk-windows-x64-setup.exe relaydesk-windows-x64-portable.zip
+            if ($LASTEXITCODE -ne 0) { throw 'Manifest signing failed' }
+          } finally { Remove-Item -LiteralPath $keyPath -Force }
       - name: Smoke test installer
         shell: pwsh
         run: |
@@ -134,12 +149,14 @@ jobs:
           path: |
             relaydesk-windows-x64-portable.zip
             relaydesk-windows-x64-setup.exe
+            update-manifest.json
+            SHA256SUMS.txt
       - name: Publish GitHub Release
         if: startsWith(github.ref, 'refs/tags/v') && github.event_name == 'push'
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          $args = @('release', 'create', $env:GITHUB_REF_NAME, 'relaydesk-windows-x64-setup.exe', 'relaydesk-windows-x64-portable.zip', '--title', "RelayDesk $env:GITHUB_REF_NAME", '--notes-file', 'RELEASE_NOTES.md')
+          $args = @('release', 'create', $env:GITHUB_REF_NAME, 'relaydesk-windows-x64-setup.exe', 'relaydesk-windows-x64-portable.zip', 'update-manifest.json', 'SHA256SUMS.txt', '--title', "RelayDesk $env:GITHUB_REF_NAME", '--notes-file', 'RELEASE_NOTES.md')
           if ($env:GITHUB_REF_NAME -match '-') { $args += '--prerelease' }
           & gh @args

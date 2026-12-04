@@ -1,3 +1,4 @@
+import { VirtualNodes } from "../useVirtualRows";
 import { isTauri } from "@tauri-apps/api/core";
 import { useEffect, useRef, useState } from "react";
 import { Globe2, LayoutGrid, LayoutList, Loader2, Search, Star, Zap } from "lucide-react";
@@ -119,6 +120,7 @@ export function NodesPage({
 }) {
   const [inspectedId, setInspectedId] = useState<string>();
   const inspectorRef = useRef<HTMLElement>(null);
+  const filteredIds = new Set(filtered.map(n => n.id));
   const inspected = nodes.find(node => node.id === inspectedId);
   const inspectedInFiltered = inspected ? filtered.some(node => node.id === inspected.id) : true;
   const supportedCount = filtered.filter(node => !unavailableNodes.get(node.id)).length;
@@ -440,7 +442,6 @@ export function NodesPage({
               </div>
             ) : groupBySub && subscriptions.length > 1 && !activeFilter ? (
               subscriptions.map(sub => {
-                const filteredIds = new Set(filtered.map(n => n.id));
                 const groupNodes = sub.parsed.nodes.filter(n => filteredIds.has(n.id));
                 if (!groupNodes.length) return null;
                 const sortedGroup = nodeSort === "latency"
@@ -456,16 +457,12 @@ export function NodesPage({
                         测本组
                       </button>
                     </div>
-                    <div className={nodeView === "list" ? "node-list" : "node-grid"}>
-                      {sortedGroup.map(renderNodeItem)}
-                    </div>
+                    <VirtualNodes items={sortedGroup} render={renderNodeItem} grid={nodeView === 'grid'} />
                   </div>
                 );
               })
             ) : (
-              <div className={nodeView === "list" ? "node-list" : "node-grid"}>
-                {filtered.map(renderNodeItem)}
-              </div>
+              <VirtualNodes items={filtered} render={renderNodeItem} grid={nodeView === 'grid'} />
             )}
             </div>
             {inspected && <section ref={inspectorRef} className="node-inspector" aria-label="线路检查">

@@ -1,8 +1,20 @@
+import { SchemesPanel } from "./SchemesPanel";
 import { invoke, isTauri } from "@tauri-apps/api/core";
-import { listen } from "@tauri-apps/api/event";
 import { useEffect, useRef, useState, type KeyboardEvent } from "react";
 import { decryptBackup, encryptBackup, isEncryptedBackup } from "../backupCrypto";
 import { selectionStrategies, type SelectionStrategy } from "../workbench";
+import type { AppUpdaterController } from "../useAppUpdater";
+import {
+  formatBytes,
+  formatEta,
+  formatSpeed,
+  installKindLabel,
+  parseReleaseSummary,
+  progressPercent,
+  stageLabel,
+  updateRouteOptions,
+  type UpdateRouteMode,
+} from "../updater";
 import {
   defaultHotkeys,
   defaultProbeUrl,
@@ -15,23 +27,6 @@ import {
   type TunStack,
   type Workspace,
 } from "../workspace";
-
-type AppUpdateInfo = {
-  current: string;
-  latest: string;
-  hasUpdate: boolean;
-  releaseUrl: string;
-  downloadUrl?: string | null;
-  mirrorDownloadUrl?: string | null;
-  expectedSha256?: string | null;
-  notes: string;
-};
-
-type UpdateDownloadProgress = {
-  downloaded: number;
-  total?: number | null;
-  stage: "downloading" | "verifying" | "installing";
-};
 
 export type TunServiceStatus = {
   installed: boolean;
@@ -85,10 +80,13 @@ export function SettingsPage({
   serviceStatus,
   serviceBusy,
   hotkeyErrors,
+  updater,
   onInstallService,
   onUninstallService,
   onSave,
+  onSwitchScheme,
 }: {
+  onSwitchScheme: (id: string) => Promise<void>;
   workspace: Workspace;
   ready: boolean;
   busy: boolean;
@@ -97,6 +95,7 @@ export function SettingsPage({
   serviceStatus: TunServiceStatus | null;
   serviceBusy: boolean;
   hotkeyErrors?: HotkeyErrors;
+  updater: AppUpdaterController;
   onInstallService: () => void;
   onUninstallService: () => void;
   onSave: (edit: (previous: Workspace) => Workspace) => Promise<void>;
@@ -107,10 +106,6 @@ export function SettingsPage({
   const [probeUrlDraft, setProbeUrlDraft] = useState(workspace.probeUrl);
   const [feedback, setFeedback] = useState("");
   const [repoCopied, setRepoCopied] = useState(false);
-  const [updateChecking, setUpdateChecking] = useState(false);
-  const [updateInfo, setUpdateInfo] = useState<AppUpdateInfo>();
-  const [updateInstalling, setUpdateInstalling] = useState(false);
-  const [updateProgress, setUpdateProgress] = useState<UpdateDownloadProgress>();
   const [exportPassword, setExportPassword] = useState("");
   const [pendingEncryptedImport, setPendingEncryptedImport] = useState<{ name: string; raw: string }>();
   const [importPassword, setImportPassword] = useState("");
@@ -123,37 +118,6 @@ export function SettingsPage({
       ...s,
       hotkeys: { ...(s.hotkeys ?? defaultHotkeys), [field]: value },
     }));
-  }
-
-  useEffect(() => {
-    if (!isTauri() || !updateInstalling) return;
-    let unlisten: (() => void) | undefined;
-    void listen<UpdateDownloadProgress>("update-download-progress", event => {
-      setUpdateProgress(event.payload);
-    }).then(fn => {
-      unlisten = fn;
-    });
-    return () => {
-      unlisten?.();
-    };
-  }, [updateInstalling]);
-
-  async function installUpdate(useMirror: boolean) {
-    if (!updateInfo?.downloadUrl || updateInstalling) return;
-    setUpdateInstalling(true);
-    setUpdateProgress({ downloaded: 0, total: null, stage: "downloading" });
-    setError("");
-    try {
-      await invoke<boolean>("download_and_install_update", {
-        downloadUrl: updateInfo.downloadUrl,
-        expectedSha256: updateInfo.expectedSha256 ?? null,
-        useMirror,
-      });
-    } catch (failure) {
-      setError(typeof failure === "string" ? failure : "下载或安装更新失败");
-      setUpdateInstalling(false);
-      setUpdateProgress(undefined);
-    }
   }
 
   useEffect(() => {
@@ -196,6 +160,7 @@ export function SettingsPage({
 
   return (
     <div className="settings-grid">
+      <SchemesPanel workspace={workspace} disabled={!ready || busy} onSave={onSave} onSwitch={onSwitchScheme} />
       {feedback && <div className="notice" role="status">{feedback}</div>}
       {error && <div className="notice is-error" role="alert">{error}</div>}
 
@@ -778,95 +743,151 @@ export function SettingsPage({
           <button
             type="button"
             className="mini-btn"
-            disabled={!isTauri() || updateChecking}
-            onClick={() => {
-              setUpdateChecking(true);
-              setError("");
-              void invoke<AppUpdateInfo>("check_app_update")
-                .then(info => {
-                  setUpdateInfo(info);
-                  setFeedback(info.hasUpdate ? `发现新版本 v${info.latest}` : `当前已是最新版本 v${info.current}`);
-                })
-                .catch(failure => setError(typeof failure === "string" ? failure : "检查更新失败"))
-                .finally(() => setUpdateChecking(false));
-            }}
+            disabled={!isTauri() || updater.checking || updater.installing}
+            onClick={() => void updater.checkForUpdate(false)}
           >
-            {updateChecking ? "检查中…" : "检查更新"}
+            {updater.checking ? "检查中…" : "检查更新"}
           </button>
         </div>
-        {updateInfo?.hasUpdate && (
-          <div className="notice is-warn" role="status" style={{ marginBottom: 12, display: "grid", gap: 8 }}>
-            <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 10, flexWrap: "wrap" }}>
-              <span>
-                发现新版本 <strong>v{updateInfo.latest}</strong>（当前 v{updateInfo.current}）
-                {updateInfo.expectedSha256 ? " · 支持 SHA-256 校验安装" : ""}
-              </span>
-              <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
-                {updateInfo.downloadUrl && (
-                  <button
-                    type="button"
-                    className="mini-btn is-primary"
-                    disabled={updateInstalling}
-                    onClick={() => void installUpdate(true)}
-                  >
-                    {updateInstalling ? "升级准备中…" : "国内加速一键升级"}
+        {updater.lastResult && (
+          <div
+            className={`notice ${updater.lastResult.status === "failed" ? "is-error" : ""}`}
+            role="status"
+            style={{ marginBottom: 12, display: "grid", gap: 8 }}
+          >
+            <div className="update-card-head">
+              <span>{updater.lastResult.message}</span>
+              <div className="update-card-actions">
+                {updater.lastResult.status === "failed" && updater.lastResult.installerPath && (
+                  <button type="button" className="mini-btn is-primary" onClick={() => void updater.openDownloadedUpdate()}>
+                    打开下载文件
                   </button>
                 )}
-                {updateInfo.downloadUrl && (
-                  <button
-                    type="button"
-                    className="mini-btn"
-                    disabled={updateInstalling}
-                    onClick={() => void installUpdate(false)}
-                  >
-                    GitHub 一键升级
+                {updater.lastResult.logPath && (
+                  <button type="button" className="mini-btn" onClick={() => void updater.openUpdateLog()}>
+                    查看日志
                   </button>
                 )}
-                <button
-                  type="button"
-                  className="mini-btn"
-                  disabled={updateInstalling}
-                  onClick={() =>
-                    void invoke("open_release_page", { url: updateInfo.mirrorDownloadUrl ?? updateInfo.releaseUrl }).catch(() =>
-                      setError("无法打开更新发布页"),
-                    )
-                  }
-                >
-                  浏览器下载
+                <button type="button" className="mini-btn" onClick={() => void updater.dismissLastResult()}>
+                  关闭提示
                 </button>
               </div>
             </div>
-            {updateInstalling && updateProgress && (
-              <div className="probe-progress" style={{ marginBottom: 0 }}>
-                <div style={{ display: "flex", justifyContent: "space-between", fontSize: 12 }}>
-                  <span>
-                    {updateProgress.stage === "verifying"
-                      ? "正在校验安装包 SHA-256 指纹…"
-                      : updateProgress.stage === "installing"
-                        ? "校验通过，正在启动静默覆盖安装并重启…"
-                        : "正在下载更新包…"}
-                  </span>
-                  <span>
-                    {(updateProgress.downloaded / (1024 * 1024)).toFixed(1)}
-                    {updateProgress.total ? ` / ${(updateProgress.total / (1024 * 1024)).toFixed(1)}` : ""} MiB
-                  </span>
-                </div>
-                <div className="probe-progress-track">
-                  <div
-                    className="probe-progress-fill"
-                    style={{
-                      width: updateProgress.stage !== "downloading"
-                        ? "100%"
-                        : updateProgress.total
-                          ? `${Math.min(100, Math.round((updateProgress.downloaded / updateProgress.total) * 100))}%`
-                          : "45%",
-                    }}
-                  />
-                </div>
-              </div>
-            )}
           </div>
         )}
+        {updater.feedback && <div className="notice" role="status" style={{ marginBottom: 12 }}>{updater.feedback}</div>}
+        {updater.error && (
+          <div className="notice is-error" role="alert" style={{ marginBottom: 12, display: "grid", gap: 8 }}>
+            <div className="update-card-head">
+              <span>{updater.error}</span>
+              <div className="update-card-actions">
+                {updater.info?.hasUpdate && updater.info.downloadUrl && !updater.installing && (
+                  <button type="button" className="mini-btn is-primary" onClick={() => void updater.startUpdate()}>
+                    重试更新
+                  </button>
+                )}
+                {updater.info?.hasUpdate && (
+                  <button type="button" className="mini-btn" onClick={() => void updater.openReleasePage(true)}>
+                    镜像页下载
+                  </button>
+                )}
+              </div>
+            </div>
+          </div>
+        )}
+        {updater.info?.hasUpdate && (() => {
+          const info = updater.info;
+          const summary = parseReleaseSummary(info.notes);
+          const selectedRoute = updateRouteOptions.find(opt => opt.value === updater.routeMode);
+          const progress = updater.progress;
+          const pct = progress ? progressPercent(progress) : null;
+          const speed = progress ? formatSpeed(progress.speedBps) : "";
+          const eta = progress ? formatEta(progress.downloaded, progress.total, progress.speedBps) : null;
+          return (
+            <div className="update-card is-available" role="status">
+              <div className="update-card-head">
+                <div className="update-card-meta">
+                  <strong>发现新版本 v{info.latest}（当前 v{info.current}）</strong>
+                  <span className="tag">{installKindLabel(info.installKind)}</span>
+                  {info.assetSize ? <span className="tag">{formatBytes(info.assetSize)}</span> : null}
+                  {info.expectedSha256 && <span className="tag is-good">SHA-256 校验</span>}
+                  {info.cachedReady && <span className="tag is-good">本地已缓存</span>}
+                  {info.proxyActive && <span className="tag">代理可用</span>}
+                </div>
+                <div className="update-card-actions">
+                  <select
+                    aria-label="更新下载线路"
+                    className="update-route-select"
+                    value={updater.routeMode}
+                    disabled={updater.installing}
+                    onChange={e => updater.setRouteMode(e.target.value as UpdateRouteMode)}
+                  >
+                    {updateRouteOptions.map(opt => (
+                      <option key={opt.value} value={opt.value}>{opt.label}</option>
+                    ))}
+                  </select>
+                  {updater.installing ? (
+                    <button
+                      type="button"
+                      className="mini-btn"
+                      disabled={updater.cancelling}
+                      onClick={() => void updater.cancelUpdate()}
+                    >
+                      {updater.cancelling ? "正在取消…" : "取消更新"}
+                    </button>
+                  ) : (
+                    info.downloadUrl && (
+                      <button
+                        type="button"
+                        className="mini-btn is-primary"
+                        onClick={() => void updater.startUpdate()}
+                      >
+                        {info.cachedReady ? "校验并立即安装" : "一键下载并更新"}
+                      </button>
+                    )
+                  )}
+                  <button
+                    type="button"
+                    className="mini-btn"
+                    disabled={updater.installing}
+                    onClick={() => void updater.openReleasePage(false)}
+                  >
+                    浏览器下载
+                  </button>
+                </div>
+              </div>
+              {selectedRoute && <div className="update-progress-note">{selectedRoute.hint}</div>}
+              {summary.length > 0 && (
+                <ul className="update-notes-list">
+                  {summary.map((line, idx) => (
+                    <li key={idx}>{line}</li>
+                  ))}
+                </ul>
+              )}
+              {updater.installing && progress && (
+                <div className="probe-progress" style={{ marginBottom: 0 }}>
+                  <div className="update-progress-meta">
+                    <span>{stageLabel(progress)}</span>
+                    <span>
+                      {formatBytes(progress.downloaded)}
+                      {progress.total ? ` / ${formatBytes(progress.total)}` : ""}
+                      {pct != null ? ` (${pct}%)` : ""}
+                      {speed ? ` · ${speed}` : ""}
+                      {eta ? ` · 剩余 ${eta}` : ""}
+                    </span>
+                  </div>
+                  <div className="probe-progress-track">
+                    <div
+                      className={`probe-progress-fill${pct == null ? " is-indeterminate" : ""}`}
+                      style={pct == null ? undefined : { width: `${pct}%` }}
+                    />
+                  </div>
+                  {progress.message && <div className="update-progress-note">{progress.message}</div>}
+                </div>
+              )}
+            </div>
+          );
+        })()}
         <div className="setting-item">
           <div className="setting-label">
             <strong>作者</strong>

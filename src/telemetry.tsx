@@ -1,3 +1,4 @@
+import { useVirtualRows } from "./useVirtualRows";
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import { useEffect, useMemo, useState } from "react";
 import { Search, Trash2, X } from "lucide-react";
@@ -59,6 +60,7 @@ export function useTelemetry(running: boolean): Telemetry {
 
     async function poll() {
       try {
+        if (document.hidden) { previous = undefined; return; }
         const snapshot = await invoke<Snapshot | null>("proxy_telemetry");
         if (cancelled) return;
         if (!snapshot) {
@@ -303,6 +305,7 @@ export function ConnectionMonitor({
     return matched;
   }, [snapshot?.connections, query, sortBy]);
 
+  const virtualRows = useVirtualRows(filtered.length, 76, query + sortBy + viewMode);
   const processGroups = useMemo(
     () => aggregateConnectionsByProcess(filtered, sortBy),
     [filtered, sortBy],
@@ -464,7 +467,7 @@ export function ConnectionMonitor({
           </table>
         </div>
       ) : (
-      <div className="connection-table">
+      <div className="connection-table" ref={virtualRows.ref} style={{ maxHeight: '65vh', overflow: 'auto' }}>
         <table>
           <thead>
             <tr>
@@ -477,14 +480,15 @@ export function ConnectionMonitor({
             </tr>
           </thead>
           <tbody>
-            {filtered.map(({ id, metadata, chains, rule, upload, download }) => {
+            {virtualRows.before > 0 && <tr aria-hidden><td colSpan={6} style={{ height: virtualRows.before, padding: 0 }} /></tr>}
+            {filtered.slice(virtualRows.start, virtualRows.end).map(({ id, metadata, chains, rule, upload, download }) => {
               const destination = endpoint(metadata.host || metadata.destinationIP, metadata.destinationPort);
               const source = endpoint(metadata.sourceIP, metadata.sourcePort);
               const proc = processExeName(metadata);
               const canProcessRule = !!proc && /^[^<>:"/\\|?*]+\.exe$/i.test(proc);
               const host = metadata.host?.trim();
-              return <tr key={id}>
-                <td><strong title={destination}>{destination}</strong><small>{metadata.network.toUpperCase()} · {metadata.type}</small></td>
+              return <tr key={id} style={{ height: 76 }}>
+                <td><strong title={destination}>{destination}</strong><small>{metadata.network.toUpperCase()} · {metadata.type} · IP {metadata.destinationIP || '未知'}</small></td>
                 <td>
                   {proc ? (
                     <>
@@ -492,10 +496,10 @@ export function ConnectionMonitor({
                       <small title={source}>{source}</small>
                     </>
                   ) : (
-                    <span title={source}>{source}</span>
+                    <><strong>未知进程</strong><small title={source}>{source}</small></>
                   )}
                 </td>
-                <td><strong title={rule}>{rule === "final" ? "默认路由" : rule}</strong><small>{chains?.slice().reverse().join(" → ") || "—"}</small></td>
+                <td><strong title={rule}>{rule === "final" ? "默认路由" : rule || "未知规则"}</strong><small>{chains?.slice().reverse().join(" → ") || "未知出站"}</small></td>
                 <td style={{ textAlign: "right", fontVariantNumeric: "tabular-nums" }}>{formatBytes(upload)}</td>
                 <td style={{ textAlign: "right", fontVariantNumeric: "tabular-nums" }}>{formatBytes(download)}</td>
                 <td style={{ textAlign: "right" }}>
@@ -539,6 +543,7 @@ export function ConnectionMonitor({
                 </td>
               </tr>;
             })}
+            {virtualRows.after > 0 && <tr aria-hidden><td colSpan={6} style={{ height: virtualRows.after, padding: 0 }} /></tr>}
           </tbody>
         </table>
       </div>

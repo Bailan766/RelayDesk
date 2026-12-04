@@ -1,3 +1,4 @@
+import type { SubscriptionChanges } from "../subscriptionChanges";
 import { isTauri } from "@tauri-apps/api/core";
 import { RefreshCw, SlidersHorizontal } from "lucide-react";
 import { SubscriptionCard } from "../SubscriptionCard";
@@ -23,7 +24,7 @@ export function SubscriptionsPage({
   onOpenOverrideModal,
 }: {
   subscriptions: Subscription[];
-  refreshStatus: Record<string, { pending: boolean; error?: string } | undefined>;
+  refreshStatus: Record<string, { pending: boolean; error?: string; changes?: SubscriptionChanges } | undefined>;
   workReady: boolean;
   busy: boolean;
   recovering: boolean;
@@ -88,6 +89,7 @@ export function SubscriptionsPage({
               profile={profile}
               pending={refreshStatus[profile.id]?.pending ?? false}
               error={refreshStatus[profile.id]?.error}
+              changes={refreshStatus[profile.id]?.changes}
               refreshable={isTauri()}
               originalSelected={originalProfileId === profile.id}
               canSelectOriginal={isTauri() && !busy && !recovering}

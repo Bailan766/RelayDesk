@@ -285,7 +285,7 @@ export function buildSessionConfig(
   const loaded = new Map([[selected.id, { tag: 'node-0', revision: nodeRevision(selected), node: selected }]]);
   let wireguardCount = selected.protocol === 'wireguard' ? 1 : 0;
   for (const candidate of candidates) {
-    if (loaded.has(candidate.id) || outbounds.length >= 2048) continue;
+    if (loaded.has(candidate.id) || outbounds.length >= 8192) continue;
     if (candidate.protocol === 'wireguard' && wireguardCount >= 32) continue;
     const tag = `node-${outbounds.length}`;
     try {

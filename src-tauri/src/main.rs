@@ -9,6 +9,7 @@ use std::{
     time::Duration,
 };
 use tauri::{Emitter, Manager};
+mod connection_state;
 mod failover;
 mod hotkeys;
 mod logs;
@@ -21,6 +22,8 @@ mod storage;
 mod supervisor;
 mod system_proxy;
 mod telemetry;
+mod update_manifest;
+mod updater;
 
 fn core_command(path: &std::path::Path) -> Command {
     let mut command = Command::new(path);
@@ -33,7 +36,7 @@ fn core_command(path: &std::path::Path) -> Command {
     command
 }
 
-type ProxyState = supervisor::Supervisor;
+pub(crate) type ProxyState = supervisor::Supervisor;
 
 struct TemporaryConfig(PathBuf);
 impl Drop for TemporaryConfig {
@@ -116,8 +119,38 @@ fn allocate_stable_port() -> Result<u16, String> {
 }
 
 #[tauri::command]
-async fn validate_proxy_config(config: serde_json::Value) -> Result<bool, String> {
+async fn validate_proxy_config(
+    config: serde_json::Value,
+    core: Option<String>,
+    port: Option<u16>,
+) -> Result<bool, String> {
     tauri::async_runtime::spawn_blocking(move || {
+        if core.as_deref() == Some("mihomo") {
+            let prepared = mihomo::prepare_with_lan(
+                &config,
+                port.unwrap_or(17890),
+                network::RoutingMode::Rule,
+                false,
+            )?;
+            let path = std::env::temp_dir()
+                .join(format!("relaydesk-validate-{}.json", uuid::Uuid::new_v4()));
+            std::fs::write(
+                &path,
+                serde_json::to_vec(&prepared).map_err(|_| "配置编码失败")?,
+            )
+            .map_err(|_| "无法写入待检查配置")?;
+            let result = core_command(&bundled_binary("mihomo.exe")?)
+                .arg("-t")
+                .arg("-f")
+                .arg(&path)
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .status();
+            let _ = std::fs::remove_file(path);
+            return result
+                .map(|status| status.success())
+                .map_err(|_| "无法检查 Mihomo 配置".into());
+        }
         let mut check = core_command(&core_path()?)
             .args(["check", "-c", "stdin"])
             .stdin(Stdio::piped())
@@ -152,6 +185,7 @@ async fn start_proxy(
     tun_strict_route: Option<bool>,
     app: tauri::AppHandle,
 ) -> Result<(), String> {
+    let intent = app.state::<ProxyState>().intent_epoch();
     tauri::async_runtime::spawn_blocking(move || {
         let inbound = config
             .get("inbounds")
@@ -168,23 +202,26 @@ async fn start_proxy(
         {
             return Err("本地入口配置无效".into());
         }
-        app.state::<ProxyState>().start(supervisor::Plan {
-            settings: network::CoreSettings::singbox(config),
-            port,
-            mode: mode.unwrap_or_else(|| "local".into()),
-            routing_mode: routing_mode.unwrap_or_default(),
-            recover: auto_reconnect.unwrap_or(true),
-            failover: auto_failover.unwrap_or(false),
-            fallback_groups: fallback_groups.unwrap_or_default(),
-            options: network::SessionOptions {
-                allow_lan: allow_lan.unwrap_or(false),
-                bypass,
-                tun_ipv6: tun_ipv6.unwrap_or(true),
-                tun_stack: mihomo::normalize_tun_stack(tun_stack.as_deref().unwrap_or("mixed"))
-                    .to_owned(),
-                tun_strict_route: tun_strict_route.unwrap_or(true),
+        app.state::<ProxyState>().start_at(
+            intent,
+            supervisor::Plan {
+                settings: network::CoreSettings::singbox(config),
+                port,
+                mode: mode.unwrap_or_else(|| "local".into()),
+                routing_mode: routing_mode.unwrap_or_default(),
+                recover: auto_reconnect.unwrap_or(true),
+                failover: auto_failover.unwrap_or(false),
+                fallback_groups: fallback_groups.unwrap_or_default(),
+                options: network::SessionOptions {
+                    allow_lan: allow_lan.unwrap_or(false),
+                    bypass,
+                    tun_ipv6: tun_ipv6.unwrap_or(true),
+                    tun_stack: mihomo::normalize_tun_stack(tun_stack.as_deref().unwrap_or("mixed"))
+                        .to_owned(),
+                    tun_strict_route: tun_strict_route.unwrap_or(true),
+                },
             },
-        })
+        )
     })
     .await
     .map_err(|_| "启动代理任务异常".to_string())?
@@ -213,38 +250,42 @@ async fn start_mihomo(
     if mode == "tun" {
         bundled_binary("wintun.dll")?;
     }
+    let intent = app.state::<ProxyState>().intent_epoch();
     tauri::async_runtime::spawn_blocking(move || {
-        app.state::<ProxyState>().start(supervisor::Plan {
-            settings: network::CoreSettings {
-                core: network::Core::Mihomo,
-                config,
-                selections: selections
-                    .unwrap_or_default()
-                    .into_iter()
-                    .filter(|(group, choice)| {
-                        !group.is_empty()
-                            && group.len() <= 512
-                            && !choice.is_empty()
-                            && choice.len() <= 512
-                    })
-                    .take(128)
-                    .collect(),
+        app.state::<ProxyState>().start_at(
+            intent,
+            supervisor::Plan {
+                settings: network::CoreSettings {
+                    core: network::Core::Mihomo,
+                    config,
+                    selections: selections
+                        .unwrap_or_default()
+                        .into_iter()
+                        .filter(|(group, choice)| {
+                            !group.is_empty()
+                                && group.len() <= 512
+                                && !choice.is_empty()
+                                && choice.len() <= 512
+                        })
+                        .take(128)
+                        .collect(),
+                },
+                port,
+                mode,
+                routing_mode,
+                recover: auto_reconnect,
+                failover: auto_failover.unwrap_or(false),
+                fallback_groups: Vec::new(),
+                options: network::SessionOptions {
+                    allow_lan: allow_lan.unwrap_or(false),
+                    bypass,
+                    tun_ipv6: tun_ipv6.unwrap_or(true),
+                    tun_stack: mihomo::normalize_tun_stack(tun_stack.as_deref().unwrap_or("mixed"))
+                        .to_owned(),
+                    tun_strict_route: tun_strict_route.unwrap_or(true),
+                },
             },
-            port,
-            mode,
-            routing_mode,
-            recover: auto_reconnect,
-            failover: auto_failover.unwrap_or(false),
-            fallback_groups: Vec::new(),
-            options: network::SessionOptions {
-                allow_lan: allow_lan.unwrap_or(false),
-                bypass,
-                tun_ipv6: tun_ipv6.unwrap_or(true),
-                tun_stack: mihomo::normalize_tun_stack(tun_stack.as_deref().unwrap_or("mixed"))
-                    .to_owned(),
-                tun_strict_route: tun_strict_route.unwrap_or(true),
-            },
-        })
+        )
     })
     .await
     .map_err(|_| "启动 Mihomo 任务异常".to_string())?
@@ -276,12 +317,13 @@ async fn reload_mihomo(
 
 #[tauri::command]
 async fn stop_proxy(app: tauri::AppHandle) -> Result<(), String> {
+    app.state::<ProxyState>().cancel_pending();
     tauri::async_runtime::spawn_blocking(move || app.state::<ProxyState>().stop())
         .await
         .map_err(|_| "停止代理任务异常".to_string())?
 }
 
-fn running_port(state: &ProxyState) -> Option<u16> {
+pub(crate) fn running_port(state: &ProxyState) -> Option<u16> {
     state.live().ok().flatten().map(|active| active.port)
 }
 
@@ -659,374 +701,6 @@ fn repair_system_proxy(
     apply_system_proxy_entry(port, bypass.as_deref())
 }
 
-#[derive(serde::Serialize)]
-#[serde(rename_all = "camelCase")]
-struct AppUpdateInfo {
-    current: String,
-    latest: String,
-    has_update: bool,
-    release_url: String,
-    download_url: Option<String>,
-    mirror_download_url: Option<String>,
-    expected_sha256: Option<String>,
-    notes: String,
-}
-
-fn parse_semver(tag: &str) -> Option<(u64, u64, u64)> {
-    let trimmed = tag.trim().trim_start_matches(['v', 'V']);
-    if trimmed.contains('-') {
-        return None;
-    }
-    let mut parts = trimmed.split('.');
-    let major = parts.next()?.parse().ok()?;
-    let minor = parts.next()?.parse().ok()?;
-    let patch = parts.next()?.parse().ok()?;
-    if parts.next().is_some() {
-        return None;
-    }
-    Some((major, minor, patch))
-}
-
-fn extract_sha256_digest(raw: Option<&str>) -> Option<String> {
-    let hex = raw?.trim().strip_prefix("sha256:")?.trim();
-    if hex.len() == 64 && hex.bytes().all(|b| b.is_ascii_hexdigit()) {
-        Some(hex.to_ascii_lowercase())
-    } else {
-        None
-    }
-}
-
-#[tauri::command]
-async fn check_app_update(state: tauri::State<'_, ProxyState>) -> Result<AppUpdateInfo, String> {
-    #[derive(serde::Deserialize)]
-    struct ReleaseAsset {
-        name: String,
-        browser_download_url: String,
-        #[serde(default)]
-        digest: Option<String>,
-    }
-    #[derive(serde::Deserialize)]
-    struct LatestRelease {
-        tag_name: String,
-        html_url: String,
-        body: Option<String>,
-        #[serde(default)]
-        assets: Vec<ReleaseAsset>,
-    }
-    let current = env!("CARGO_PKG_VERSION").to_owned();
-    let local_port = running_port(&state);
-    let direct_client = reqwest::Client::builder()
-        .timeout(Duration::from_secs(8))
-        .user_agent(format!("RelayDesk/{current}"))
-        .build()
-        .map_err(|_| "无法初始化版本检查请求".to_string())?;
-    let proxy_client = local_port.and_then(|port| {
-        let proxy = reqwest::Proxy::all(format!("http://127.0.0.1:{port}")).ok()?;
-        reqwest::Client::builder()
-            .no_proxy()
-            .proxy(proxy)
-            .timeout(Duration::from_secs(8))
-            .user_agent(format!("RelayDesk/{current}"))
-            .build()
-            .ok()
-    });
-    const OFFICIAL_API: &str = "https://api.github.com/repos/Bailan766/RelayDesk/releases/latest";
-    const MIRROR_API: &str =
-        "https://gh-proxy.com/https://api.github.com/repos/Bailan766/RelayDesk/releases/latest";
-    let mut release: Option<LatestRelease> = None;
-    if let Some(client) = &proxy_client {
-        if let Ok(resp) = client.get(OFFICIAL_API).send().await {
-            if let Ok(ok) = resp.error_for_status() {
-                if let Ok(bytes) = ok.bytes().await {
-                    release = serde_json::from_slice::<LatestRelease>(&bytes).ok();
-                }
-            }
-        }
-    }
-    if release.is_none() {
-        for endpoint in [OFFICIAL_API, MIRROR_API] {
-            if let Ok(resp) = direct_client.get(endpoint).send().await {
-                if let Ok(ok) = resp.error_for_status() {
-                    if let Ok(bytes) = ok.bytes().await {
-                        if let Ok(parsed) = serde_json::from_slice::<LatestRelease>(&bytes) {
-                            release = Some(parsed);
-                            break;
-                        }
-                    }
-                }
-            }
-        }
-    }
-    let release = release
-        .ok_or_else(|| "无法从 GitHub 或 gh-proxy 加速源检查更新，请稍后重试".to_string())?;
-    let latest_clean = release
-        .tag_name
-        .trim()
-        .trim_start_matches(['v', 'V'])
-        .to_owned();
-    let has_update = match (parse_semver(&current), parse_semver(&release.tag_name)) {
-        (Some(cur), Some(lat)) => lat > cur,
-        _ => false,
-    };
-    let installer_asset = release.assets.into_iter().find(|a| {
-        a.name.ends_with("-setup.exe")
-            && a.browser_download_url
-                .starts_with("https://github.com/Bailan766/RelayDesk/releases/download/")
-    });
-    let expected_sha256 = installer_asset
-        .as_ref()
-        .and_then(|a| extract_sha256_digest(a.digest.as_deref()));
-    let download_url = installer_asset.map(|a| a.browser_download_url);
-    let mirror_download_url = download_url
-        .as_ref()
-        .map(|url| format!("https://gh-proxy.com/{url}"));
-    let release_url = if release
-        .html_url
-        .starts_with("https://github.com/Bailan766/RelayDesk/releases")
-    {
-        release.html_url
-    } else {
-        "https://github.com/Bailan766/RelayDesk/releases".to_owned()
-    };
-    let notes = release
-        .body
-        .unwrap_or_default()
-        .lines()
-        .take(8)
-        .collect::<Vec<_>>()
-        .join("\n");
-    Ok(AppUpdateInfo {
-        current,
-        latest: latest_clean,
-        has_update,
-        release_url,
-        download_url,
-        mirror_download_url,
-        expected_sha256,
-        notes,
-    })
-}
-
-#[tauri::command]
-fn open_release_page(url: String) -> Result<(), String> {
-    let allowed = url == "https://github.com/Bailan766/RelayDesk/releases"
-        || url.starts_with("https://github.com/Bailan766/RelayDesk/releases/")
-        || url.starts_with("https://gh-proxy.com/https://github.com/Bailan766/RelayDesk/releases/");
-    if !allowed {
-        return Err("不支持打开非官方发布地址".into());
-    }
-    Command::new("explorer")
-        .arg(url)
-        .spawn()
-        .map_err(|_| "无法打开下载页面")?;
-    Ok(())
-}
-
-#[derive(Clone, serde::Serialize)]
-#[serde(rename_all = "camelCase")]
-struct UpdateDownloadProgress {
-    downloaded: u64,
-    total: Option<u64>,
-    stage: &'static str,
-}
-
-#[tauri::command]
-async fn download_and_install_update(
-    download_url: String,
-    expected_sha256: Option<String>,
-    use_mirror: bool,
-    app: tauri::AppHandle,
-    state: tauri::State<'_, ProxyState>,
-) -> Result<bool, String> {
-    use sha2::{Digest, Sha256};
-
-    if !download_url.starts_with("https://github.com/Bailan766/RelayDesk/releases/download/")
-        || !download_url.ends_with("-setup.exe")
-    {
-        return Err("非官方安装包下载地址，已拒绝下载".into());
-    }
-    let expected = match expected_sha256 {
-        Some(raw) => {
-            let trimmed = raw.trim().to_ascii_lowercase();
-            if trimmed.len() != 64 || !trimmed.bytes().all(|b| b.is_ascii_hexdigit()) {
-                return Err("安装包的 SHA-256 摘要格式无效".into());
-            }
-            Some(trimmed)
-        }
-        None => None,
-    };
-
-    let target_url = if use_mirror {
-        format!("https://gh-proxy.com/{download_url}")
-    } else {
-        download_url.clone()
-    };
-    let current = env!("CARGO_PKG_VERSION").to_owned();
-    let client = if !use_mirror {
-        if let Some(port) = running_port(&state) {
-            let proxy = reqwest::Proxy::all(format!("http://127.0.0.1:{port}"))
-                .map_err(|_| "无法通过当前代理下载更新")?;
-            reqwest::Client::builder()
-                .no_proxy()
-                .proxy(proxy)
-                .timeout(Duration::from_secs(180))
-                .user_agent(format!("RelayDesk/{current}"))
-                .build()
-                .map_err(|_| "无法初始化下载器")?
-        } else {
-            reqwest::Client::builder()
-                .timeout(Duration::from_secs(180))
-                .user_agent(format!("RelayDesk/{current}"))
-                .build()
-                .map_err(|_| "无法初始化下载器")?
-        }
-    } else {
-        reqwest::Client::builder()
-            .timeout(Duration::from_secs(180))
-            .user_agent(format!("RelayDesk/{current}"))
-            .build()
-            .map_err(|_| "无法初始化加速下载器")?
-    };
-
-    let mut response = client
-        .get(&target_url)
-        .send()
-        .await
-        .map_err(|_| "下载安装包失败，请检查网络或切换下载线路".to_string())?
-        .error_for_status()
-        .map_err(|status| {
-            format!(
-                "下载服务器返回异常（HTTP {:?}）",
-                status.status().map(|s| s.as_u16())
-            )
-        })?;
-
-    const MAX_INSTALLER_BYTES: u64 = 128 * 1024 * 1024;
-    let total = response.content_length();
-    if total.is_some_and(|len| len > MAX_INSTALLER_BYTES) {
-        return Err("安装包体积异常（超过 128 MB），已中止下载".into());
-    }
-
-    let part_path = std::env::temp_dir().join(format!(
-        "RelayDesk-update-{}.tmp",
-        uuid::Uuid::new_v4().simple()
-    ));
-    let final_path = std::env::temp_dir().join("RelayDesk-update-setup.exe");
-    let _cleanup_part = TemporaryConfig(part_path.clone());
-
-    let mut file = fs::File::create(&part_path).map_err(|_| "无法创建临时安装文件")?;
-    let mut hasher = Sha256::new();
-    let mut downloaded: u64 = 0;
-    let mut header = [0u8; 2];
-    let mut header_len = 0usize;
-    let mut last_emit = std::time::Instant::now();
-
-    while let Some(chunk) = response.chunk().await.map_err(|_| "读取安装包数据流中断")? {
-        downloaded = downloaded.saturating_add(chunk.len() as u64);
-        if downloaded > MAX_INSTALLER_BYTES {
-            return Err("安装包体积超出限制，已中止下载".into());
-        }
-        if header_len < 2 {
-            let need = (2 - header_len).min(chunk.len());
-            header[header_len..header_len + need].copy_from_slice(&chunk[..need]);
-            header_len += need;
-        }
-        hasher.update(&chunk);
-        file.write_all(&chunk).map_err(|_| "写入临时安装包失败")?;
-        if last_emit.elapsed() >= Duration::from_millis(120) {
-            last_emit = std::time::Instant::now();
-            let _ = app.emit(
-                "update-download-progress",
-                UpdateDownloadProgress {
-                    downloaded,
-                    total,
-                    stage: "downloading",
-                },
-            );
-        }
-    }
-    file.flush().map_err(|_| "写入安装包缓冲区失败")?;
-    drop(file);
-
-    let _ = app.emit(
-        "update-download-progress",
-        UpdateDownloadProgress {
-            downloaded,
-            total,
-            stage: "verifying",
-        },
-    );
-
-    if downloaded < 1024 * 1024 || header_len < 2 || header != *b"MZ" {
-        return Err("下载内容不是有效的 Windows 安装包".into());
-    }
-
-    let actual_hex: String = hasher
-        .finalize()
-        .iter()
-        .map(|b| format!("{b:02x}"))
-        .collect();
-    let sha256_verified = match expected {
-        Some(exp) => {
-            if actual_hex != exp {
-                return Err(format!("安装包 SHA-256 校验失败，已中止安装"));
-            }
-            true
-        }
-        None => false,
-    };
-
-    let _ = fs::remove_file(&final_path);
-    fs::rename(&part_path, &final_path).map_err(|_| "无法准备更新安装文件")?;
-
-    let _ = app.emit(
-        "update-download-progress",
-        UpdateDownloadProgress {
-            downloaded,
-            total: Some(downloaded),
-            stage: "installing",
-        },
-    );
-
-    let relaunch_exe = std::env::current_exe()
-        .ok()
-        .unwrap_or_else(|| PathBuf::from("relaydesk.exe"));
-    let pid = std::process::id().to_string();
-
-    let stop_app = app.clone();
-    let _ = tauri::async_runtime::spawn_blocking(move || {
-        let _ = stop_app.state::<ProxyState>().shutdown();
-    })
-    .await;
-
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        const CREATE_NO_WINDOW: u32 = 0x08000000;
-        let script = "Wait-Process -Id ([int]$env:RELAYDESK_PARENT_PID) -Timeout 15 -ErrorAction SilentlyContinue; \
-                      $p = Start-Process -FilePath $env:RELAYDESK_UPDATER_EXE -ArgumentList '/S' -Wait -PassThru; \
-                      if ($p.ExitCode -eq 0 -and (Test-Path $env:RELAYDESK_TARGET_EXE)) { Start-Process -FilePath $env:RELAYDESK_TARGET_EXE }";
-        Command::new("powershell")
-            .args([
-                "-NoProfile",
-                "-NonInteractive",
-                "-WindowStyle",
-                "Hidden",
-                "-Command",
-                script,
-            ])
-            .env("RELAYDESK_PARENT_PID", &pid)
-            .env("RELAYDESK_UPDATER_EXE", &final_path)
-            .env("RELAYDESK_TARGET_EXE", &relaunch_exe)
-            .creation_flags(CREATE_NO_WINDOW)
-            .spawn()
-            .map_err(|_| "无法拉起静默安装程序")?;
-    }
-
-    app.exit(0);
-    Ok(sha256_verified)
-}
-
 #[tauri::command]
 async fn probe_loaded_node(
     tag: String,
@@ -1316,32 +990,41 @@ async fn check_connection(
     probe_url: Option<String>,
     state: tauri::State<'_, ProxyState>,
 ) -> Result<u128, String> {
-    if running_port(&state) != Some(port) {
-        return Err("代理内核未运行".into());
+    let active = state
+        .live()?
+        .filter(|active| active.port == port)
+        .ok_or("代理内核未运行")?;
+    let result = async {
+        let url = probe_url
+            .as_deref()
+            .map(str::trim)
+            .filter(|value| value.starts_with("https://") || value.starts_with("http://"))
+            .unwrap_or("https://www.gstatic.com/generate_204");
+        let proxy = reqwest::Proxy::all(format!("http://127.0.0.1:{port}"))
+            .map_err(|_| "连接检查初始化失败")?;
+        let client = reqwest::Client::builder()
+            .no_proxy()
+            .proxy(proxy)
+            .timeout(Duration::from_secs(12))
+            .redirect(reqwest::redirect::Policy::none())
+            .build()
+            .map_err(|_| "连接检查初始化失败")?;
+        let started = std::time::Instant::now();
+        let response = client
+            .get(url)
+            .send()
+            .await
+            .map_err(|_| "代理请求失败或超时，请检查节点和网络")?;
+        if !response.status().is_success() {
+            return Err("检查地址返回异常状态，连接未确认".to_string());
+        }
+        Ok(started.elapsed().as_millis())
     }
-    let url = probe_url
-        .as_deref()
-        .map(str::trim)
-        .filter(|value| value.starts_with("https://") || value.starts_with("http://"))
-        .unwrap_or("https://www.gstatic.com/generate_204");
-    let proxy =
-        reqwest::Proxy::all(format!("http://127.0.0.1:{port}")).map_err(|_| "本地代理地址无效")?;
-    let client = reqwest::Client::builder()
-        .proxy(proxy)
-        .timeout(Duration::from_secs(12))
-        .redirect(reqwest::redirect::Policy::none())
-        .build()
-        .map_err(|_| "无法启动连接检查")?;
-    let started = std::time::Instant::now();
-    let response = client
-        .get(url)
-        .send()
-        .await
-        .map_err(|_| "代理请求失败或超时，请检查节点和网络")?;
-    if !response.status().is_success() && response.status() != reqwest::StatusCode::NO_CONTENT {
-        return Err("检查地址返回异常状态，连接未确认".into());
+    .await;
+    if !state.record_verification(&active, result.is_ok()) {
+        return Err("诊断会话已变化，结果已丢弃".into());
     }
-    Ok(started.elapsed().as_millis())
+    result
 }
 
 #[derive(serde::Deserialize)]
@@ -1742,7 +1425,7 @@ mod single_instance {
     }
 }
 
-fn release_single_instance() {
+pub(crate) fn release_single_instance() {
     #[cfg(windows)]
     single_instance::release();
 }
@@ -1905,6 +1588,7 @@ fn main() {
         .manage(probes::ProbeBatch::default())
         .manage(probes::ProbeSessions::default())
         .manage(AppPreferences::default())
+        .manage(updater::UpdaterState::default())
         .setup(|app| {
             use tauri::{
                 menu::{CheckMenuItem, Menu, MenuItem, PredefinedMenuItem, Submenu},
@@ -2153,9 +1837,14 @@ fn main() {
             open_project_repo,
             check_system_proxy_active,
             repair_system_proxy,
-            check_app_update,
-            open_release_page,
-            download_and_install_update,
+            updater::confirm_update_startup,
+            updater::check_app_update,
+            updater::open_release_page,
+            updater::download_and_install_update,
+            updater::cancel_app_update,
+            updater::get_last_update_result,
+            updater::clear_last_update_result,
+            updater::open_downloaded_update,
             probe_loaded_node,
             probe_mihomo_group,
             close_proxy_connection,
@@ -2214,31 +1903,5 @@ fn show_main(app: &tauri::AppHandle) {
         let _ = window.show();
         let _ = window.unminimize();
         let _ = window.set_focus();
-    }
-}
-
-#[cfg(test)]
-mod updater_tests {
-    use super::{extract_sha256_digest, parse_semver};
-
-    #[test]
-    fn parses_clean_semver_tags_and_ignores_prereleases() {
-        assert_eq!(parse_semver("v1.4.0"), Some((1, 4, 0)));
-        assert_eq!(parse_semver("1.3.2"), Some((1, 3, 2)));
-        assert!(parse_semver("v1.4.0") > parse_semver("1.3.9"));
-        assert_eq!(parse_semver("v1.4.0-beta.1"), None);
-        assert_eq!(parse_semver("invalid"), None);
-    }
-
-    #[test]
-    fn validates_sha256_asset_digests() {
-        let valid = "sha256:7412C2DE2EBAA756FF7D416AA9485B4500B56C4F423FDA0F03925A1561E66DF3";
-        assert_eq!(
-            extract_sha256_digest(Some(valid)).as_deref(),
-            Some("7412c2de2ebaa756ff7d416aa9485b4500b56c4f423fda0f03925a1561e66df3")
-        );
-        assert_eq!(extract_sha256_digest(Some("sha256:short")), None);
-        assert_eq!(extract_sha256_digest(Some("md5:1234")), None);
-        assert_eq!(extract_sha256_digest(None), None);
     }
 }

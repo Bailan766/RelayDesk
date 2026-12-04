@@ -1,3 +1,8 @@
+import { APP_VERSION } from "./version";
+import { useConnectionStatus, connectionLabels } from "./useConnectionStatus";
+import { ConnectionIntent, prepareWorkspaceSession, replaceSession, type PreparedSession } from "./sessionController";
+import { switchScheme } from "./schemes";
+import { rotateCandidates } from "./selectionRotation";
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
 import { invoke, isTauri } from "@tauri-apps/api/core";
@@ -8,6 +13,7 @@ import {
   Cat,
   Check,
   Copy,
+  Download,
   FlaskConical,
   Globe2,
   LayoutDashboard,
@@ -46,6 +52,8 @@ import { ConnectionWorkbench, type ConnectionEvent } from "./components/Connecti
 import { RuleWorkflow } from "./components/RuleWorkflow";
 import { chooseFasterNode, selectionCooldownRemaining, type SelectionStrategy } from "./workbench";
 import { useWorkspace } from "./useWorkspace";
+import { useAppUpdater } from "./useAppUpdater";
+import { progressPercent } from "./updater";
 import {
   entryModes,
   fallbackGroups,
@@ -158,8 +166,11 @@ function App() {
   const [settingsError, setSettingsError] = useState("");
   const [search, setSearch] = useState("");
 
-  const [running, setRunning] = useState(false);
-  const [recovering, setRecovering] = useState(false);
+  const backendStatus = useConnectionStatus();
+  const [lastRunning, setRunning] = useState(false);
+  const running = backendStatus ? ["entry_ready", "verified", "verification_failed", "recovering"].includes(backendStatus.connection.state) : lastRunning;
+  const [lastRecovering, setRecovering] = useState(false);
+  const recovering = backendStatus ? backendStatus.connection.state === "recovering" : lastRecovering;
   const [recoveryMessage, setRecoveryMessage] = useState("");
   const [nodeHealth, setNodeHealth] = useState<ProxyStatus["node_health"]>(null);
   const [runningNode, setRunningNode] = useState<NodeProfile>();
@@ -196,6 +207,7 @@ function App() {
 
   const session = useRef<SessionPlan>();
   const telemetry = useTelemetry(running && !recovering);
+  const updater = useAppUpdater();
   const [port, setPort] = useState<number>();
   const [portCopied, setPortCopied] = useState(false);
   const [connectionError, setConnectionError] = useState("");
@@ -312,6 +324,47 @@ function App() {
     } finally {
       setServiceBusy(false);
     }
+  }
+
+  const connectionIntent = useRef(new ConnectionIntent());
+
+  async function changeScheme(id: string) {
+    if (busy || recovering || id === work.workspace.activeSchemeId) return;
+    const previousWorkspace = work.workspace;
+    const nextWorkspace = switchScheme(previousWorkspace, id);
+    if (!isTauri()) { await work.commit(() => nextWorkspace); return; }
+    const token = connectionIntent.current.begin();
+    const currentOperation = () => connectionIntent.current.isCurrent(token);
+    setBusy(true); selectionGeneration.current += 1; resetDiagnostics();
+    try {
+      const localPort = port ?? proxyPort ?? await invoke<number>("allocate_stable_port");
+      const next = await prepareWorkspaceSession(nextWorkspace, localPort);
+      if (!currentOperation()) throw Error("操作已取消");
+      if (!running) { await work.commit(() => nextWorkspace); return; }
+      const previous = await prepareWorkspaceSession(previousWorkspace, localPort);
+      if (session.current && previous.command === "start_proxy") {
+        previous.plan = session.current; previous.arguments.config = session.current.config;
+        previous.node = runningNode;
+      }
+      async function activate(prepared: PreparedSession) {
+        if (!currentOperation()) throw Error("操作已取消");
+        await invoke(prepared.command, prepared.arguments);
+        if (!currentOperation()) { await invoke("stop_proxy"); throw Error("操作已取消"); }
+        session.current = prepared.plan; setRunningNode(prepared.node); setRunningOriginal(prepared.original);
+        setPort(prepared.port); setRunning(true);
+      }
+      await replaceSession({ next, previous, current: currentOperation,
+        stop: () => invoke("stop_proxy"), start: activate,
+        verify: () => invoke("check_connection", { port: localPort, probeUrl: nextWorkspace.probeUrl }),
+        commit: () => work.commit(() => nextWorkspace) });
+      setLiveRouting(nextWorkspace.routingMode);
+      setAppliedRulesKey(JSON.stringify({ rules: nextWorkspace.rules, ruleDefaultAction: nextWorkspace.ruleDefaultAction, ruleSets: nextWorkspace.ruleSets, mihomoOverride: nextWorkspace.mihomoOverride }));
+      recordConnectionEvent("切换配置方案", nextWorkspace.schemes.find(s => s.id === id)?.name ?? id);
+    } catch (e) {
+      const status = await invoke<ProxyStatus>("proxy_status").catch(() => null);
+      if (status?.phase === "stopped") clearSession();
+      const message = e instanceof Error ? e.message : String(e); setConnectionError(message); throw e;
+    } finally { setBusy(false); }
   }
 
   async function saveSettings(edit: (previous: Workspace) => Workspace) {
@@ -445,6 +498,7 @@ function App() {
     recordConnectionEvent("选线策略已更新", value === "manual" ? "手动选择" : value === "latency" ? "延迟择优" : "故障回退");
   }
 
+  const selectionCursor = useRef(0);
   const selectionContext = useRef({ running, busy, recovering, runningOriginal, current, selectionStrategy, testing, nodes, subscriptions, latencies, probeUrl });
   selectionContext.current = { running, busy, recovering, runningOriginal, current, selectionStrategy, testing, nodes, subscriptions, latencies, probeUrl };
   useEffect(() => {
@@ -477,7 +531,9 @@ function App() {
           const loaded = plan.loaded.get(node.id);
           return loaded && loaded.revision === nodeRevision(node) && !isInfoNodeName(node.name);
         });
-        const candidates = [active, ...pool.filter(node => node.id !== active.id)].slice(0, 12);
+        const rotated = rotateCandidates(active, pool, selectionCursor.current);
+        selectionCursor.current = rotated.cursor;
+        const candidates = rotated.candidates;
         const updates: Record<string, LatencyRecord> = {};
         for (let start = 0; start < candidates.length; start += 4) {
           if (!canProbe()) return;
@@ -1367,13 +1423,17 @@ function App() {
   }
 
   async function toggleProxy() {
+    if (running || recovering || busy) {
+      connectionIntent.current.cancel();
+      selectionGeneration.current += 1;
+    }
     setBusy(true);
     setConnectionError("");
     resetDiagnostics();
     setRecoveryMessage("");
     try {
       if (!isTauri()) throw new Error("请在桌面应用中连接");
-      if (running) {
+      if (running || recovering) {
         const stoppedName = runningOriginal?.name || runningNode?.name || "代理会话已停止";
         await invoke("stop_proxy");
         clearSession();
@@ -1607,7 +1667,7 @@ function App() {
           <div className="brand-mark"><Cat size={18} /></div>
           <div>
             <strong>RelayDesk</strong>
-            <small>v1.8.0</small>
+            <small>v{APP_VERSION}</small>
           </div>
         </div>
         <nav>
@@ -1654,6 +1714,24 @@ function App() {
             )}
           </div>
           <div className="header-right">
+            {isTauri() && (updater.installing || updater.info?.hasUpdate) && (
+              <button
+                type="button"
+                className="chip-button is-update"
+                onClick={() => setPage("设置")}
+                title="前往设置查看或安装新版本"
+              >
+                <Download size={13} />
+                <span>
+                  {updater.installing && updater.progress
+                    ? (() => {
+                        const pct = progressPercent(updater.progress);
+                        return pct == null ? "正在更新…" : `更新中 ${pct}%`;
+                      })()
+                    : `新版本 v${updater.info?.latest}`}
+                </span>
+              </button>
+            )}
             {isTauri() && (
               <span className={`tag ${elevated ? "is-good" : ""}`} title={elevated ? "管理员权限" : "普通用户权限"}>
                 {elevated ? <><ShieldCheck size={12} /> 管理员</> : <><ShieldAlert size={12} /> 普通权限</>}
@@ -1954,6 +2032,7 @@ function App() {
               />
             )}
 
+            {backendStatus && <p className="rule-hint" role="status">连接状态：{connectionLabels[backendStatus.connection.state]}{backendStatus.connection.attempts ? ` · 恢复尝试 ${backendStatus.connection.attempts} 次` : ""}{backendStatus.connection.failureStage ? ` · 失败阶段 ${backendStatus.connection.failureStage}` : ""}</p>}
             {page === "设置" && (
               <SettingsPage
                 workspace={work.workspace}
@@ -1964,9 +2043,11 @@ function App() {
                 serviceStatus={serviceStatus}
                 serviceBusy={serviceBusy}
                 hotkeyErrors={hotkeyErrors}
+                updater={updater}
                 onInstallService={() => void handleInstallService()}
                 onUninstallService={() => void handleUninstallService()}
-                onSave={saveSettings}
+                onSave={work.commit}
+                onSwitchScheme={changeScheme}
               />
             )}
           </div>

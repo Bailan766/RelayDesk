@@ -1,3 +1,4 @@
+use crate::connection_state::{ConnectionPhase, ConnectionState};
 use crate::{
     failover::{self, Health, Reachability},
     network,
@@ -92,7 +93,7 @@ impl Plan {
 
 fn valid_tag(tag: &str) -> bool {
     tag.strip_prefix("node-").is_some_and(|index| {
-        index.parse::<usize>().is_ok_and(|value| value < 2048)
+        index.parse::<usize>().is_ok_and(|value| value < 8192)
             && index.bytes().all(|byte| byte.is_ascii_digit())
     })
 }
@@ -141,6 +142,7 @@ struct Slot {
     message: Option<&'static str>,
     events: VecDeque<Event>,
     next_event: u64,
+    verification: Option<(String, u32, u64, bool)>,
 }
 
 #[derive(Clone, serde::Serialize)]
@@ -149,6 +151,8 @@ pub struct Event {
     timestamp: u64,
     level: &'static str,
     message: String,
+    session_id: Option<String>,
+    operation_id: u64,
 }
 
 impl Slot {
@@ -169,6 +173,8 @@ impl Slot {
             timestamp,
             level,
             message,
+            session_id: self.active.as_ref().map(|active| active.session.id.clone()),
+            operation_id: self.next_event,
         });
     }
 }
@@ -177,6 +183,8 @@ impl Slot {
 pub struct Supervisor {
     slot: Mutex<Slot>,
     closing: AtomicBool,
+    stop_epoch: AtomicU64,
+    transition: AtomicU64,
     control: tokio::sync::Mutex<()>,
     dns_capture_active: AtomicBool,
     dns_seq: AtomicU64,
@@ -185,6 +193,7 @@ pub struct Supervisor {
 
 #[derive(serde::Serialize)]
 pub struct Status {
+    connection: ConnectionState,
     phase: &'static str,
     message: Option<&'static str>,
     session_id: Option<String>,
@@ -253,12 +262,66 @@ pub struct Link {
 }
 
 impl Supervisor {
-    pub fn start(&self, plan: Plan) -> Result<(), String> {
-        self.start_using(plan, Plan::start)
+    pub fn intent_epoch(&self) -> u64 {
+        self.stop_epoch.load(Ordering::Acquire)
     }
-
+    pub fn cancel_pending(&self) {
+        self.stop_epoch.fetch_add(1, Ordering::AcqRel);
+    }
+    pub fn start(&self, plan: Plan) -> Result<(), String> {
+        self.start_at(self.intent_epoch(), plan)
+    }
+    pub fn start_at(&self, epoch: u64, plan: Plan) -> Result<(), String> {
+        self.start_using_at(epoch, plan, Plan::start)
+    }
     fn start_using(
         &self,
+        plan: Plan,
+        launch: impl FnOnce(&Plan) -> Result<network::Session, String>,
+    ) -> Result<(), String> {
+        self.start_using_at(self.intent_epoch(), plan, launch)
+    }
+    fn start_using_at(
+        &self,
+        epoch: u64,
+        plan: Plan,
+        launch: impl FnOnce(&Plan) -> Result<network::Session, String>,
+    ) -> Result<(), String> {
+        if epoch != self.intent_epoch() {
+            return Err("连接已被手动停止取消".into());
+        }
+        self.transition.store(1, Ordering::Release);
+        let result = self.launch_using(epoch, plan, launch);
+        self.transition
+            .store(if result.is_ok() { 0 } else { 3 }, Ordering::Release);
+        result
+    }
+    pub fn record_verification(&self, link: &Link, ok: bool) -> bool {
+        let Ok(mut slot) = self.slot.lock() else {
+            return false;
+        };
+        if !slot.active.as_ref().is_some_and(|a| {
+            a.session.id == link.id
+                && a.session.generation() == link.generation
+                && a.health.revision == link.route_revision
+        }) {
+            return false;
+        }
+        slot.verification = Some((link.id.clone(), link.generation, link.route_revision, ok));
+        slot.record(
+            if ok { "info" } else { "warn" },
+            if ok {
+                "整体连通性检查通过"
+            } else {
+                "整体连通性检查失败；入口就绪不代表互联网可用"
+            },
+        );
+        true
+    }
+
+    fn launch_using(
+        &self,
+        epoch: u64,
         plan: Plan,
         launch: impl FnOnce(&Plan) -> Result<network::Session, String>,
     ) -> Result<(), String> {
@@ -273,6 +336,9 @@ impl Supervisor {
         {
             return Err("代理已经运行".into());
         }
+        if epoch != self.intent_epoch() {
+            return Err("连接已被手动停止取消".into());
+        }
         let session = match launch(&plan) {
             Ok(session) => session,
             Err(error) => {
@@ -280,6 +346,13 @@ impl Supervisor {
                 return Err(error);
             }
         };
+        if epoch != self.intent_epoch() {
+            session
+                .stop()
+                .map_err(|e| format!("已取消连接，但恢复网络失败：{e}"))?;
+            return Err("连接已被手动停止取消".into());
+        }
+        slot.verification = None;
         slot.active = Some(Running {
             session,
             generation: 0,
@@ -295,17 +368,24 @@ impl Supervisor {
     }
 
     pub fn stop(&self) -> Result<(), String> {
+        self.cancel_pending();
+        self.transition.store(2, Ordering::Release);
         let mut slot = self.slot.lock().map_err(|_| "代理状态不可用")?;
         slot.message = None;
         let result = match slot.active.take() {
             Some(active) => active.session.stop().or_else(|_| network::recover()),
-            None => return Ok(()),
+            None => {
+                self.transition.store(0, Ordering::Release);
+                return Ok(());
+            }
         };
         if result.is_ok() {
             slot.record("info", "已停止代理并结束网络接管");
         } else {
             slot.record("error", "代理已请求停止，网络设置恢复暂未确认");
         }
+        self.transition
+            .store(if result.is_ok() { 0 } else { 3 }, Ordering::Release);
         result
     }
 
@@ -317,6 +397,20 @@ impl Supervisor {
     pub fn status(&self) -> Status {
         let Ok(slot) = self.slot.try_lock() else {
             return Status {
+                connection: ConnectionState {
+                    state: match self.transition.load(Ordering::Acquire) {
+                        1 => ConnectionPhase::Starting,
+                        2 => ConnectionPhase::Stopping,
+                        3 => ConnectionPhase::Error,
+                        _ => ConnectionPhase::Recovering,
+                    },
+                    session_id: None,
+                    operation_id: self.intent_epoch(),
+                    failure_stage: None,
+                    recoverable: true,
+                    attempts: 0,
+                    reason: Some("连接已被手动停止取消".into()),
+                },
                 phase: "busy",
                 message: None,
                 session_id: None,
@@ -343,7 +437,53 @@ impl Supervisor {
             slot.message
         };
         let running = slot.active.as_ref().filter(|_| phase == "running");
+        let observed = slot.active.as_ref().and_then(|a| {
+            slot.verification
+                .as_ref()
+                .filter(|(id, generation, revision, _)| {
+                    id == &a.session.id
+                        && *generation == a.session.generation()
+                        && *revision == a.health.revision
+                })
+                .map(|v| v.3)
+        });
+        let state = match self.transition.load(Ordering::Acquire) {
+            1 => ConnectionPhase::Starting,
+            2 => ConnectionPhase::Stopping,
+            3 => ConnectionPhase::Error,
+            _ => match phase {
+                "recovering" => ConnectionPhase::Recovering,
+                "running" => match observed {
+                    Some(true) => ConnectionPhase::Verified,
+                    Some(false) => ConnectionPhase::VerificationFailed,
+                    None => ConnectionPhase::EntryReady,
+                },
+                _ => ConnectionPhase::Disconnected,
+            },
+        };
         Status {
+            connection: ConnectionState {
+                state,
+                session_id: slot.active.as_ref().map(|a| {
+                    format!(
+                        "{}:{}:{}",
+                        a.session.id,
+                        a.session.generation(),
+                        a.health.revision
+                    )
+                }),
+                operation_id: self.intent_epoch(),
+                failure_stage: if state == ConnectionPhase::VerificationFailed {
+                    Some("internet-verification")
+                } else if state == ConnectionPhase::Error {
+                    Some("connection-control")
+                } else {
+                    None
+                },
+                recoverable: state != ConnectionPhase::Disconnected,
+                attempts: slot.active.as_ref().map_or(0, |a| a.failures),
+                reason: message.map(str::to_owned),
+            },
             phase,
             message,
             session_id: running.map(|active| active.session.id.clone()),
@@ -560,9 +700,12 @@ impl Supervisor {
         if !valid_tag(&tag) {
             return Err("节点标识无效".into());
         }
+        let intended = self.live()?.ok_or("代理未运行")?.id;
+        let epoch = self.intent_epoch();
         let _guard = self.control.lock().await;
         let active = self
             .live()?
+            .filter(|a| a.id == intended && epoch == self.intent_epoch())
             .filter(|active| active.core == network::Core::Singbox)
             .ok_or("节点模式未运行")?;
         active.controller.switch(&tag).await?;

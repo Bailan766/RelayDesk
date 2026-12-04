@@ -1,4 +1,5 @@
 import { useState } from "react";
+import type { SubscriptionChanges } from './subscriptionChanges';
 import { RefreshCw } from "lucide-react";
 import { connectionSupport } from "./config";
 import { formatBytes } from "./telemetry";
@@ -36,10 +37,11 @@ export function SubscriptionRequestFields({ value, disabled, onChange }: {
   </div>;
 }
 
-export function SubscriptionCard({ profile, pending, error, refreshable, originalSelected, canSelectOriginal, onRefresh, onRename, onConfigure, onRemove, onBrowse, onSelectOriginal }: {
+export function SubscriptionCard({ profile, pending, error, changes, refreshable, originalSelected, canSelectOriginal, onRefresh, onRename, onConfigure, onRemove, onBrowse, onSelectOriginal }: {
   profile: Subscription;
   pending: boolean;
   error?: string;
+  changes?: SubscriptionChanges;
   refreshable: boolean;
   originalSelected: boolean;
   canSelectOriginal: boolean;
@@ -79,6 +81,9 @@ export function SubscriptionCard({ profile, pending, error, refreshable, origina
   }
 
   return <article className={`subscription-card ${originalSelected ? "is-original" : ""}`}>
+    {changes && <p className="notice" role="status">刷新完成：新增 {changes.added} · 删除 {changes.removed} · 参数变化 {changes.changed}。
+      {changes.selected === 'pending_apply' ? '当前选择参数已变更，待手动应用；现有会话继续使用旧参数。'
+        : changes.selected === 'removed' ? '当前选择已删除；连接按现有选线策略处理，保存选择已重新匹配。' : '当前选择已保留。'}</p>}
     <div className="panel-head">
       <h3>{profile.name}</h3>
       {!!profile.parsed.nodes.length && <button className="link" onClick={onBrowse}>查看节点 ({profile.parsed.nodes.length})</button>}

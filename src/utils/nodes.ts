@@ -1,3 +1,4 @@
+import type { AuthoritativeConnection } from "../useConnectionStatus";
 import type { SessionPlan } from "../config";
 import { nodeRevision } from "../subscription";
 import { isInfoNodeName, type EntryMode, type LatencyRecord, type RoutingMode, type Workspace } from "../workspace";
@@ -18,6 +19,7 @@ export const nodeHealthLabels = {
 };
 
 export type ProxyStatus = {
+  connection: AuthoritativeConnection;
   phase: "running" | "recovering" | "stopped" | "busy";
   message: string | null;
   session_id: string | null;

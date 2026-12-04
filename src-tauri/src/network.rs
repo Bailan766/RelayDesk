@@ -295,13 +295,17 @@ struct NetworkLock(Handle);
 
 impl NetworkLock {
     fn acquire() -> Result<Self, String> {
-        Self::named("Local\\RelayDesk.Network")
+        Self::acquire_timeout(0)
     }
 
-    fn named(name: &str) -> Result<Self, String> {
+    fn acquire_timeout(timeout_ms: u32) -> Result<Self, String> {
+        Self::named("Local\\RelayDesk.Network", timeout_ms)
+    }
+
+    fn named(name: &str, timeout_ms: u32) -> Result<Self, String> {
         let name = wide(name);
         let handle = Handle::new(unsafe { CreateMutexW(ptr::null_mut(), FALSE, name.as_ptr()) })?;
-        match unsafe { WaitForSingleObject(handle.0, 0) } {
+        match unsafe { WaitForSingleObject(handle.0, timeout_ms) } {
             WAIT_OBJECT_0 | WAIT_ABANDONED => Ok(Self(handle)),
             _ => Err("另一个 RelayDesk 会话正在管理网络".into()),
         }
@@ -317,7 +321,11 @@ impl Drop for NetworkLock {
 }
 
 pub fn recover() -> Result<(), String> {
-    let _lock = NetworkLock::acquire()?;
+    recover_with_wait(0)
+}
+
+pub fn recover_with_wait(timeout_ms: u32) -> Result<(), String> {
+    let _lock = NetworkLock::acquire_timeout(timeout_ms)?;
     let directory = runtime_dir()?;
     for entry in fs::read_dir(&directory).into_iter().flatten().flatten() {
         let filename = entry.file_name();
@@ -2254,7 +2262,11 @@ pub fn cli() -> Option<i32> {
                 1
             }
         }),
-        Some("--recover-network") => Some(if recover().is_ok() { 0 } else { 1 }),
+        Some("--recover-network") => Some(if recover_with_wait(2500).is_ok() {
+            0
+        } else {
+            1
+        }),
         _ => None,
     }
 }

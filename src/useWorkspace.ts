@@ -1,3 +1,5 @@
+import { syncSchemes } from "./schemes";
+import { subscriptionChanges, type SubscriptionChanges } from './subscriptionChanges';
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
@@ -15,10 +17,10 @@ async function download(source: string, request?: SubscriptionRequest): Promise<
   return invoke<SubscriptionDownload>("fetch_subscription", { address: source, request });
 }
 
-type RefreshStatus = { pending: boolean; error?: string };
+type RefreshStatus = { pending: boolean; error?: string; changes?: SubscriptionChanges };
 
 export function useWorkspace() {
-  const [workspace, setWorkspace] = useState(emptyWorkspace);
+  const [workspace, setWorkspace] = useState(() => syncSchemes(emptyWorkspace));
   const current = useRef(workspace);
   const canWrite = useRef(!isTauri());
   const [ready, setReady] = useState(canWrite.current);
@@ -44,6 +46,7 @@ export function useWorkspace() {
       canWrite.current = true;
       setWorkspace(value);
       setReady(true);
+      void invoke("confirm_update_startup").catch(() => {});
     }).catch(() => {
       if (!cancelled) setStorageError("读取本地数据失败，已保留原有订阅和配置。");
     });
@@ -54,7 +57,9 @@ export function useWorkspace() {
     const save = saves.current.catch(() => {}).then(async () => {
       if (!canWrite.current) throw new Error("本地工作区尚未加载");
       const previous = current.current;
-      const next = edit(previous);
+      const edited = edit(previous);
+      if (edited === previous) return;
+      const next = syncSchemes(edited);
       if (next === previous) return;
       if (isTauri()) await invoke("save_subscription", { data: serializeWorkspace(next) });
       current.current = next;
@@ -71,13 +76,16 @@ export function useWorkspace() {
     if (!profile?.source) return Promise.resolve();
     lastAttempt.current.set(id, Date.now());
     setRefreshStatus(previous => ({ ...previous, [id]: { pending: true } }));
+    let changes: SubscriptionChanges | undefined;
     const task = download(profile.source, profile.request).then(downloaded => commit(previous => {
       const existing = previous.subscriptions.find(item => item.id === id);
       if (!existing || existing.source !== profile.source || existing.updatedAt !== profile.updatedAt) return previous;
       if (existing.request !== profile.request) throw new Error("请求设置已变更，请重新更新");
-      return replaceSubscription(previous, receiveSubscription(downloaded.content, existing.source, downloaded.usage, existing));
+      const received = receiveSubscription(downloaded.content, existing.source, downloaded.usage, existing);
+      changes = subscriptionChanges(existing, received, previous.selected);
+      return replaceSubscription(previous, received);
     })).then(() => {
-      setRefreshStatus(previous => ({ ...previous, [id]: { pending: false } }));
+      setRefreshStatus(previous => ({ ...previous, [id]: { pending: false, changes } }));
     }).catch(error => {
       const message = errorMessage(error, "订阅更新失败");
       setRefreshStatus(previous => ({ ...previous, [id]: { pending: false, error: message } }));

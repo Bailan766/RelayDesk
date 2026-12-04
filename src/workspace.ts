@@ -1,3 +1,4 @@
+import { captureScheme, syncSchemes, type ConfigurationScheme } from "./schemes";
 import {
   connectionSupport,
   rulePresets,
@@ -44,6 +45,8 @@ export type Subscription = {
 };
 
 export type Workspace = {
+  schemes: ConfigurationScheme[];
+  activeSchemeId: string;
   subscriptions: Subscription[];
   selected?: string;
   mihomoProfile?: string;
@@ -79,6 +82,8 @@ export const defaultRules: RouteRule[] = [
 ];
 
 export const emptyWorkspace: Workspace = {
+  schemes: [],
+  activeSchemeId: "default",
   subscriptions: [],
   rules: defaultRules,
   ruleSets: [],
@@ -279,7 +284,7 @@ function isRule(value: unknown): value is RouteRule {
     && (target === undefined || (action === "proxy" && typeof target === "string"));
 }
 
-export function deserializeWorkspace(raw: string): Workspace {
+function deserializeCore(raw: string): Workspace {
   const saved = JSON.parse(raw);
   if (saved?.version === undefined && typeof saved?.content === "string") {
     const source = typeof saved.source === "string" ? saved.source : "";
@@ -336,6 +341,7 @@ export function deserializeWorkspace(raw: string): Workspace {
   }
   const recoverId = (id: string) => known.has(id) ? id : firstByLegacyKey.get(id) ?? id;
   return {
+    schemes: [], activeSchemeId: "default",
     subscriptions,
     selected: preferredNode(subscriptions, typeof saved.selected === "string" ? recoverId(saved.selected) : undefined),
     mihomoProfile: subscriptions.find(profile => profile.id === saved.mihomoProfile && profile.parsed.mihomo)?.id,
@@ -401,8 +407,27 @@ function sanitizeHotkeys(raw: unknown): GlobalHotkeys {
 
 export function serializeWorkspace(workspace: Workspace): string {
   return JSON.stringify({
-    ...workspace,
-    version: 2,
+    ...syncSchemes(workspace),
+    version: 3,
     subscriptions: workspace.subscriptions.map(({ parsed: _parsed, ...profile }) => profile),
   });
+}
+
+export function deserializeWorkspace(raw: string): Workspace {
+  const saved = JSON.parse(raw);
+  if (saved.version !== undefined && ![2, 3].includes(saved.version)) throw Error("不支持的工作区结构版本");
+  const workspace = deserializeCore(JSON.stringify({ ...saved, ...(saved.version === 3 ? { version: 2 } : {}) }));
+  if (saved.version !== 3) return syncSchemes(workspace);
+  if (!Array.isArray(saved.schemes) || !saved.schemes.length || saved.schemes.length > 64) throw Error("配置方案集合无效");
+  const ids = new Set<string>();
+  const schemes: ConfigurationScheme[] = saved.schemes.map((scheme: ConfigurationScheme) => {
+    if (!scheme || typeof scheme.id !== 'string' || !scheme.id || ids.has(scheme.id)
+        || typeof scheme.name !== 'string' || !scheme.name.trim() || scheme.name.length > 64
+        || !scheme.configuration || typeof scheme.configuration !== 'object') throw Error("配置方案集合无效");
+    ids.add(scheme.id);
+    const validated = deserializeCore(JSON.stringify({ ...saved, ...scheme.configuration, version: 2 }));
+    return { id: scheme.id, name: scheme.name.trim(), configuration: captureScheme(validated) };
+  });
+  if (!ids.has(saved.activeSchemeId)) throw Error("当前配置方案不存在");
+  return syncSchemes({ ...workspace, schemes, activeSchemeId: saved.activeSchemeId });
 }
