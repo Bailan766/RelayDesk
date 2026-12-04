@@ -1,0 +1,17 @@
+{
+  "date": "2026-12-04",
+  "dataset": "1000 synthetic connection records, 100 process groups",
+  "route": "benchmarks/index.html",
+  "referenceMachine": "Intel Core i7-4710HQ, 15.89 GiB, Windows x64",
+  "initialRows": 11,
+  "endRows": 11,
+  "lastConnectionAtEnd": "fixture-999.example.test:443",
+  "processRows": 13,
+  "returnFromProcessView": {
+    "lastConnectionAtEnd": "fixture-999.example.test:443",
+    "scrollTop": 75571,
+    "rows": 11
+  },
+  "consoleErrors": [],
+  "liveTraffic": false
+}

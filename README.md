@@ -1,3 +1,5 @@
+> **v2.0.0 改造分支**：Windows 原生构建和安装验收在 GitHub Actions 执行，开发检查点不会单独发布。正式发布需通过完整验收证据门槛。当前结果见 [v2 测试报告](docs/V2-TEST-REPORT.md)，升级与回滚见 [恢复说明](docs/V2-RECOVERY.md)。
+
 # RelayDesk
 
 RelayDesk 是一款 Windows 代理客户端，提供节点管理、订阅更新、系统代理、TUN（含免 UAC 后台服务）和本地代理端口，当前正式版本为 `v1.8.0`。

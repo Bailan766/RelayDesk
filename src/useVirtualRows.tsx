@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 
 export function virtualRange(count: number, top: number, rowHeight: number, height: number, overscan = 4) {
   const start = Math.max(0, Math.floor(top / rowHeight) - overscan);
@@ -11,9 +11,29 @@ export function useVirtualRows(count: number, rowHeight: number, resetKey: unkno
   const [viewport, setViewport] = useState<HTMLDivElement | null>(null);
   const ref = useCallback((node: HTMLDivElement | null) => { element.current = node; setViewport(node); }, []);
   const [position, setPosition] = useState({ top: 0, height: 600 });
+  const [heights, setHeights] = useState(new Map<number, number>());
+  const measured = useRef(new Map<number, { node: Element; observer: ResizeObserver }>());
+  const refs = useRef(new Map<number, (node: Element | null) => void>());
+  const measure = useCallback((index: number) => {
+    let callback = refs.current.get(index);
+    if (!callback) {
+      callback = node => {
+        measured.current.get(index)?.observer.disconnect(); measured.current.delete(index);
+        if (!node) return;
+        const observer = new ResizeObserver(() => {
+          const height = Math.ceil(node.getBoundingClientRect().height);
+          if (height > 0) setHeights(previous => previous.get(index) === height ? previous : new Map(previous).set(index, height));
+        });
+        observer.observe(node); measured.current.set(index, { node, observer });
+      };
+      refs.current.set(index, callback);
+    }
+    return callback;
+  }, []);
   useLayoutEffect(() => {
     if (element.current) element.current.scrollTop = 0;
     setPosition(p => ({ ...p, top: 0 }));
+    setHeights(new Map());
   }, [resetKey]);
   useEffect(() => {
     const el = viewport;
@@ -23,17 +43,28 @@ export function useVirtualRows(count: number, rowHeight: number, resetKey: unkno
     observer.observe(el); el.addEventListener('scroll', update, { passive: true }); update();
     return () => { observer.disconnect(); el.removeEventListener('scroll', update); };
   }, [viewport]);
-  return { ref, element, ...virtualRange(count, position.top, rowHeight, position.height) };
+  useEffect(() => () => { measured.current.forEach(item => item.observer.disconnect()); measured.current.clear(); refs.current.clear(); }, []);
+  const offsets = useMemo(() => {
+    const values = [0];
+    for (let index = 0; index < count; index++) values.push(values[index] + (heights.get(index) ?? rowHeight));
+    return values;
+  }, [count, rowHeight, heights]);
+  function find(top: number) {
+    let low = 0, high = count;
+    while (low < high) { const mid = Math.floor((low + high) / 2); if (offsets[mid + 1] <= top) low = mid + 1; else high = mid; }
+    return low;
+  }
+  const start = Math.max(0, find(position.top) - 4);
+  const end = Math.min(count, find(position.top + position.height) + 5);
+  return { ref, element, measure, start, end, before: offsets[start], after: offsets[count] - offsets[end] };
 }
 export function VirtualNodes<T extends { id: string }>({ items, render, grid = false }: {
   items: readonly T[]; render: (item: T) => ReactNode; grid?: boolean;
 }) {
   const [columns, setColumns] = useState(1);
-  const [measuredHeight, setMeasuredHeight] = useState(grid ? 160 : 88);
-  const rowHeight = measuredHeight + (grid ? 10 : 0);
+  const rowHeight = grid ? 180 : 88;
   const rows = Math.ceil(items.length / columns);
   const range = useVirtualRows(rows, rowHeight, `${items[0]?.id}:${items.length}:${grid}`);
-  const sample = useRef<HTMLDivElement>(null);
   useLayoutEffect(() => {
     const el = range.element.current;
     if (!el) return;
@@ -41,22 +72,16 @@ export function VirtualNodes<T extends { id: string }>({ items, render, grid = f
     observer.observe(el);
     return () => observer.disconnect();
   }, [grid, range.ref]);
-  useLayoutEffect(() => {
-    const el = sample.current;
-    if (!el) return;
-    const observer = new ResizeObserver(() => {
-      const height = Math.ceil(el.getBoundingClientRect().height);
-      if (height > 0) setMeasuredHeight(height);
-    });
-    observer.observe(el); return () => observer.disconnect();
-  }, [items.length, grid]);
-  const start = range.start * columns;
-  return <div ref={range.ref} className={grid ? 'virtual-nodes' : 'virtual-nodes node-list'} style={{ maxHeight: '65vh', overflow: 'auto' }}>
+  return <div ref={range.ref} tabIndex={0} aria-label="节点滚动列表" className={grid ? 'virtual-nodes' : 'virtual-nodes node-list'} style={{ maxHeight: '65vh', overflow: 'auto' }}>
     <div style={{ height: range.before }} aria-hidden />
-    <div style={{ display: 'grid', gridTemplateColumns: `repeat(${columns}, minmax(0,1fr))`, gap: grid ? 10 : 0 }}>
-      {items.slice(start, range.end * columns).map((item, index) => <div key={item.id} ref={index === 0 ? sample : undefined}
-        style={{ minHeight: measuredHeight, minWidth: 0 }} aria-posinset={start + index + 1} aria-setsize={items.length}>{render(item)}</div>)}
-    </div>
+    {Array.from({length: range.end - range.start}, (_, offset) => {
+      const row = range.start + offset;
+      return <div key={items[row * columns]?.id} ref={range.measure(row)} style={{ display: 'grid',
+        gridTemplateColumns: `repeat(${columns}, minmax(0,1fr))`, gap: grid ? 10 : 0, paddingBottom: grid ? 10 : 0 }}>
+        {items.slice(row * columns, (row + 1) * columns).map((item, index) => <div key={item.id} style={{ minWidth: 0 }}
+          aria-posinset={row * columns + index + 1} aria-setsize={items.length}>{render(item)}</div>)}
+      </div>;
+    })}
     <div style={{ height: range.after }} aria-hidden />
   </div>;
 }

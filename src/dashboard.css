@@ -1141,3 +1141,5 @@
     grid-template-columns: 1fr auto;
   }
 }
+
+.connection-table th { position: sticky; top: 0; z-index: 1; background: var(--md-sys-color-surface-container); }

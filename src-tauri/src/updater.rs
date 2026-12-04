@@ -985,7 +985,10 @@ pub async fn download_and_install_update(
         return Err("更新包与当前安装形态不匹配".into());
     }
     // Re-fetch and verify the publisher signature here, not just in the UI check.
-    let trusted = check_app_update(app.clone(), proxy_state.clone()).await?;
+    let trusted = tokio::select! {
+        _ = updater_state.wait_cancelled() => return Err("已取消更新检查".into()),
+        result = check_app_update(app.clone(), proxy_state.clone()) => result?,
+    };
     if !trusted.has_update
         || trusted.download_url.as_deref() != Some(download_url.as_str())
         || trusted.expected_sha256 != expected_sha256

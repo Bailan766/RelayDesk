@@ -1,3 +1,7 @@
+# v2.0.0 改造续接入口
+
+2026-12-04：当前改造副本位于 D:/RelayDesk-v2.0-transaction/MODIFIED_FILE，GitHub 分支 codex/relaydesk-v2，原 D:/RelayDesk 保持基线字节不变。一次性交付合同见 V2-IMPLEMENTATION-CONTRACT.md，当前验收与阻塞见 V2-TEST-REPORT.md，恢复说明见 V2-RECOVERY.md。下面的 1.8.0 交接内容是历史记录，不能作为当前版本的验收证明。
+
 # RelayDesk 项目交接报告
 
 记录日期：2026-11-28。本文描述 `v1.8.0` 的产品架构与待继续推进的事项。

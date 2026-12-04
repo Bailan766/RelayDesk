@@ -305,11 +305,11 @@ export function ConnectionMonitor({
     return matched;
   }, [snapshot?.connections, query, sortBy]);
 
-  const virtualRows = useVirtualRows(filtered.length, 76, query + sortBy + viewMode);
   const processGroups = useMemo(
     () => aggregateConnectionsByProcess(filtered, sortBy),
     [filtered, sortBy],
   );
+  const virtualRows = useVirtualRows(viewMode === 'processes' ? processGroups.length : filtered.length, 76, query + sortBy + viewMode);
 
   async function closeGroup(ids: string[], label: string) {
     if (!isTauri() || !ids.length) return;
@@ -393,7 +393,7 @@ export function ConnectionMonitor({
     {actionMsg && <p className="rule-hint" role="status" style={{ marginBottom: 10 }}>{actionMsg}</p>}
     {filtered.length ? (
       viewMode === "processes" ? (
-        <div className="connection-table">
+        <div className="connection-table" ref={virtualRows.ref} tabIndex={0} aria-label="进程连接滚动列表" style={{ maxHeight: '65vh', overflow: 'auto' }}>
           <table>
             <thead>
               <tr>
@@ -406,8 +406,9 @@ export function ConnectionMonitor({
               </tr>
             </thead>
             <tbody>
-              {processGroups.map(group => (
-                <tr key={group.key}>
+              {virtualRows.before > 0 && <tr aria-hidden><td colSpan={6} style={{ height: virtualRows.before, padding: 0 }} /></tr>}
+              {processGroups.slice(virtualRows.start, virtualRows.end).map((group, index) => (
+                <tr key={group.key} ref={virtualRows.measure(virtualRows.start + index)}>
                   <td>
                     <strong title={group.processPath || group.process}>{group.process}</strong>
                     <small title={group.topDestinations.join(", ")}>
@@ -463,11 +464,12 @@ export function ConnectionMonitor({
                   </td>
                 </tr>
               ))}
+              {virtualRows.after > 0 && <tr aria-hidden><td colSpan={6} style={{ height: virtualRows.after, padding: 0 }} /></tr>}
             </tbody>
           </table>
         </div>
       ) : (
-      <div className="connection-table" ref={virtualRows.ref} style={{ maxHeight: '65vh', overflow: 'auto' }}>
+      <div className="connection-table" ref={virtualRows.ref} tabIndex={0} aria-label="连接滚动列表" style={{ maxHeight: '65vh', overflow: 'auto' }}>
         <table>
           <thead>
             <tr>
@@ -481,13 +483,13 @@ export function ConnectionMonitor({
           </thead>
           <tbody>
             {virtualRows.before > 0 && <tr aria-hidden><td colSpan={6} style={{ height: virtualRows.before, padding: 0 }} /></tr>}
-            {filtered.slice(virtualRows.start, virtualRows.end).map(({ id, metadata, chains, rule, upload, download }) => {
+            {filtered.slice(virtualRows.start, virtualRows.end).map(({ id, metadata, chains, rule, upload, download }, rowIndex) => {
               const destination = endpoint(metadata.host || metadata.destinationIP, metadata.destinationPort);
               const source = endpoint(metadata.sourceIP, metadata.sourcePort);
               const proc = processExeName(metadata);
               const canProcessRule = !!proc && /^[^<>:"/\\|?*]+\.exe$/i.test(proc);
               const host = metadata.host?.trim();
-              return <tr key={id} style={{ height: 76 }}>
+              return <tr key={id} ref={virtualRows.measure(virtualRows.start + rowIndex)} style={{ height: 76 }}>
                 <td><strong title={destination}>{destination}</strong><small>{metadata.network.toUpperCase()} · {metadata.type} · IP {metadata.destinationIP || '未知'}</small></td>
                 <td>
                   {proc ? (

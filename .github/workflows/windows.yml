@@ -6,6 +6,9 @@ on:
       - codex/relaydesk-v2
     tags:
       - 'v*'
+    paths-ignore:
+      - 'docs/**'
+      - '**/*.md'
   pull_request:
   workflow_dispatch:
 concurrency:
