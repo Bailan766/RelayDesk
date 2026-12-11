@@ -825,8 +825,36 @@ fn validate_rule(
     }
 }
 
+/// Host routes for node servers that are IP literals. Without these,
+/// auto_route can capture the core's own connection to the node server
+/// and loop it back into the TUN, breaking nodes that work fine over
+/// the system proxy (notably UDP-based protocols such as Hysteria2).
+fn tun_route_exclusions(outbounds: &[Value], endpoints: &[Value]) -> Vec<String> {
+    let mut exclusions: Vec<String> = Vec::new();
+    let mut push_ip = |value: Option<&str>| {
+        if let Some(ip) = value.and_then(|text| text.parse::<std::net::IpAddr>().ok()) {
+            let prefix = if ip.is_ipv4() { 32 } else { 128 };
+            let cidr = format!("{ip}/{prefix}");
+            if !exclusions.contains(&cidr) {
+                exclusions.push(cidr);
+            }
+        }
+    };
+    for outbound in outbounds {
+        push_ip(outbound.get("server").and_then(Value::as_str));
+    }
+    for endpoint in endpoints {
+        if let Some(peers) = endpoint.get("peers").and_then(Value::as_array) {
+            for peer in peers {
+                push_ip(peer.get("address").and_then(Value::as_str));
+            }
+        }
+    }
+    exclusions
+}
+
 // The elevated worker constructs its own inbound, DNS and interface settings.
-fn tun_config(config: &Value, port: u16, interface_name: &str) -> Option<Value> {
+fn tun_config(config: &Value, port: u16, interface_name: &str, stack: &str) -> Option<Value> {
     let root = checked_object(
         config,
         &["log", "inbounds", "outbounds", "endpoints", "route", "dns"],
@@ -916,11 +944,19 @@ fn tun_config(config: &Value, port: u16, interface_name: &str) -> Option<Value> 
     if !validated_rule_sets.is_empty() {
         route_out.insert("rule_set".into(), Value::Array(validated_rule_sets));
     }
+    // A conservative MTU avoids black-holing large handshakes (QUIC,
+    // post-quantum key shares) on paths that cannot carry the core's
+    // jumbo-frame default.
+    let mut tun_inbound = json!({"type":"tun","tag":"tun","interface_name":interface_name,"address":["172.28.254.1/30","fdfe:dcba:9876::1/126"],"mtu":1500,"auto_route":true,"strict_route":true,"stack":crate::mihomo::normalize_tun_stack(stack)});
+    let exclusions = tun_route_exclusions(outbounds, endpoints);
+    if !exclusions.is_empty() {
+        tun_inbound["route_exclude_address"] = json!(exclusions);
+    }
     Some(json!({
         "log": {"level":"warn"},
         "inbounds": [
             {"type":"mixed","tag":"local","listen":"127.0.0.1","listen_port":port},
-            {"type":"tun","tag":"tun","interface_name":interface_name,"address":["172.28.254.1/30","fdfe:dcba:9876::1/126"],"auto_route":true,"strict_route":true}
+            tun_inbound
         ],
         "outbounds": outbounds,
         "endpoints": endpoints,
@@ -1939,13 +1975,10 @@ fn run_worker(args: &[String]) -> Result<(), String> {
         Some(MihomoHome(path))
     } else {
         if mode == "tun" {
-            config = tun_config(&config, port, &interface).ok_or("TUN 配置无效")?;
+            config = tun_config(&config, port, &interface, &tun_stack).ok_or("TUN 配置无效")?;
             if !tun_ipv6 {
                 config["inbounds"][1]["address"] = json!(["172.28.254.1/30"]);
             }
-            config["inbounds"][1]
-                .as_object_mut()
-                .and_then(|inbound| inbound.remove("stack"));
             config["inbounds"][1]["strict_route"] = json!(tun_strict_route);
         }
         if allow_lan {
@@ -2283,14 +2316,38 @@ mod tests {
         let first = tun_interface("2c09680c214648ca8f08c155e93bc721");
         let second = tun_interface("e91fe4c94dd043bda858623f29ef8bbe");
         assert_ne!(first, second);
-        let generated = tun_config(&config, 17771, &first).unwrap();
+        let generated = tun_config(&config, 17771, &first, "mixed").unwrap();
         assert_eq!(
             generated["inbounds"][1]["interface_name"].as_str(),
             Some(first.as_str())
         );
-        assert!(generated["inbounds"][1].get("stack").is_none());
+        assert_eq!(generated["inbounds"][1]["stack"], "mixed");
+        assert_eq!(generated["inbounds"][1]["mtu"], 1500);
+        // Hostname servers need no route exclusion.
+        assert!(generated["inbounds"][1]
+            .get("route_exclude_address")
+            .is_none());
         config["outbounds"][0]["tls"] = json!({"enabled":true,"certificate_path":"sensitive"});
-        assert!(tun_config(&config, 17771, &second).is_none());
+        assert!(tun_config(&config, 17771, &second, "mixed").is_none());
+    }
+
+    #[test]
+    fn tun_config_excludes_ip_literal_node_servers() {
+        let config = json!({
+            "outbounds": [
+                {"type":"selector","tag":"proxy","outbounds":["node-0","node-1"],"default":"node-0","interrupt_exist_connections":false},
+                {"type":"hysteria2","tag":"node-0","server":"198.51.100.7","server_port":65535,"password":"x","tls":{"enabled":true,"server_name":"tls.example.test"}},
+                {"type":"vless","tag":"node-1","server":"node.example.test","server_port":443,"uuid":"00000000-0000-4000-8000-000000000000"},
+                {"type":"direct","tag":"direct"}
+            ],
+            "route": {"rules":[]}
+        });
+        let generated = tun_config(&config, 17771, "FixtureExcl", "gvisor").unwrap();
+        assert_eq!(generated["inbounds"][1]["stack"], "gvisor");
+        assert_eq!(
+            generated["inbounds"][1]["route_exclude_address"],
+            json!(["198.51.100.7/32"])
+        );
     }
 
     #[test]
@@ -2361,10 +2418,10 @@ mod tests {
                 "rule_set": [{"tag": "geosite-geolocation-!cn", "type": "remote", "format": "binary", "url": "https://raw.githubusercontent.com/SagerNet/sing-geosite/rule-set/geosite-geolocation-!cn.srs", "download_detour": "proxy", "update_interval": "24h"}]
             }
         });
-        assert!(tun_config(&valid_rs_cfg, 17771, "FixtureRs").is_some());
+        assert!(tun_config(&valid_rs_cfg, 17771, "FixtureRs", "mixed").is_some());
         let mut insecure_rs_cfg = valid_rs_cfg;
         insecure_rs_cfg["route"]["rule_set"][0]["url"] = json!("http://example.com/bad.srs");
-        assert!(tun_config(&insecure_rs_cfg, 17771, "FixtureRs").is_none());
+        assert!(tun_config(&insecure_rs_cfg, 17771, "FixtureRs", "mixed").is_none());
     }
 
     #[test]
@@ -2382,7 +2439,7 @@ mod tests {
             }],
             "route":{"rules":[{"inbound":["node-0"],"action":"reject"},{"domain":["example.org"],"outbound":"node-0"}]}
         });
-        let mut trusted = tun_config(&config, 17771, "Fixture").unwrap();
+        let mut trusted = tun_config(&config, 17771, "Fixture", "mixed").unwrap();
         add_routing_modes(&mut trusted, true).unwrap();
         assert_eq!(
             trusted["route"]["rules"][0],
@@ -2390,13 +2447,13 @@ mod tests {
         );
         assert_eq!(trusted["route"]["rules"][3]["clash_mode"], "direct");
         config["route"]["rules"][0]["action"] = json!("route");
-        assert!(tun_config(&config, 17771, "Fixture").is_none());
+        assert!(tun_config(&config, 17771, "Fixture", "mixed").is_none());
         config["route"]["rules"][0]["action"] = json!("reject");
         config["endpoints"][0]["detour"] = json!("proxy");
-        assert!(tun_config(&config, 17771, "Fixture").is_none());
+        assert!(tun_config(&config, 17771, "Fixture", "mixed").is_none());
         config["endpoints"][0]["detour"] = json!("wireguard-uplink");
         config["endpoints"][0]["system"] = json!(true);
-        assert!(tun_config(&config, 17771, "Fixture").is_none());
+        assert!(tun_config(&config, 17771, "Fixture", "mixed").is_none());
     }
 
     #[test]
