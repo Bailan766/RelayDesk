@@ -140,6 +140,15 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          $args = @('release', 'create', $env:GITHUB_REF_NAME, 'relaydesk-windows-x64-setup.exe', 'relaydesk-windows-x64-portable.zip', '--title', "RelayDesk $env:GITHUB_REF_NAME", '--notes-file', 'RELEASE_NOTES.md')
-          if ($env:GITHUB_REF_NAME -match '-') { $args += '--prerelease' }
-          & gh @args
+          # The tag may have been created by publishing the release in the
+          # GitHub UI; then upload assets to that release instead of
+          # failing on `release create`.
+          & gh release view $env:GITHUB_REF_NAME *> $null
+          if ($LASTEXITCODE -eq 0) {
+            & gh release upload $env:GITHUB_REF_NAME 'relaydesk-windows-x64-setup.exe' 'relaydesk-windows-x64-portable.zip' --clobber
+          } else {
+            $args = @('release', 'create', $env:GITHUB_REF_NAME, 'relaydesk-windows-x64-setup.exe', 'relaydesk-windows-x64-portable.zip', '--title', "RelayDesk $env:GITHUB_REF_NAME", '--notes-file', 'RELEASE_NOTES.md')
+            if ($env:GITHUB_REF_NAME -match '-') { $args += '--prerelease' }
+            & gh @args
+          }
+          if ($LASTEXITCODE -ne 0) { throw 'Publishing the GitHub Release failed' }
