@@ -2366,7 +2366,7 @@ mod tests {
     fn tun_config_excludes_ip_literal_node_servers() {
         let config = json!({
             "outbounds": [
-                {"type":"selector","tag":"proxy","outbounds":["node-0","node-1"],"default":"node-0","interrupt_exist_connections":false},
+                {"type":"selector","tag":"proxy","outbounds":["node-0","node-1","node-2"],"default":"node-0","interrupt_exist_connections":false},
                 {"type":"hysteria2","tag":"node-0","server":"198.51.100.7","server_port":65535,"password":"x","tls":{"enabled":true,"server_name":"tls.example.test"}},
                 {"type":"vless","tag":"node-1","server":"node.example.test","server_port":443,"uuid":"00000000-0000-4000-8000-000000000000"},
                 {"type":"vless","tag":"node-2","server":"127.0.0.1","server_port":9,"uuid":"00000000-0000-4000-8000-000000000000"},
