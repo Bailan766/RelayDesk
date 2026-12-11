@@ -1612,9 +1612,12 @@ impl Session {
 
 #[cfg(test)]
 fn auxiliary_port(excluded: &[u16]) -> Result<u16, String> {
-    for _ in 0..16 {
-        let port = TcpListener::bind(("127.0.0.1", 0))
-            .and_then(|listener| listener.local_addr())
+    // Windows runners reserve large ephemeral ranges for UDP (Hyper-V), so
+    // a TCP-ephemeral port often cannot be bound over UDP. Probe with a
+    // UDP socket first and retry generously; the port must serve both.
+    for _ in 0..128 {
+        let port = UdpSocket::bind(("127.0.0.1", 0))
+            .and_then(|socket| socket.local_addr())
             .map_err(|_| "无法分配内部 TUN 端口")?
             .port();
         if port >= 1024 && !excluded.contains(&port) && ensure_port_available(port).is_ok() {
