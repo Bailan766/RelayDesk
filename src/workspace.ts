@@ -10,6 +10,11 @@ import {
 import { defaultMihomoOverride, sanitizeMihomoOverride, type MihomoOverride } from "./mihomoOverride";
 import { nodeRevision, parseSubscription, type ImportResult, type NodeProfile } from "./subscription";
 import type { SelectionStrategy } from "./workbench";
+import { appendLatencySamples, sanitizeLatencyHistory, type LatencyHistory } from "./latencyHistory";
+import { defaultWebDavSettings, sanitizeWebDavSettings, type WebDavSettings } from "./webdav";
+
+export type { LatencyHistory, LatencySample } from "./latencyHistory";
+export type { WebDavSettings } from "./webdav";
 
 export type EntryMode = "system" | "tun" | "local";
 export type RoutingMode = "rule" | "global" | "direct";
@@ -69,8 +74,15 @@ export type Workspace = {
   tunIpv6: boolean;
   tunStack: TunStack;
   tunStrictRoute: boolean;
+  killSwitch: boolean;
   ruleDefaultAction: RuleDefaultAction;
   nodeLatencies: Record<string, LatencyRecord>;
+  /** Bounded per-node probe history (additive in v2; absent in old saves). */
+  latencyHistory: LatencyHistory;
+  /** Check GitHub Releases for a signed update on startup. */
+  autoCheckUpdate: boolean;
+  /** WebDAV backup sync target; the password is stored separately via DPAPI. */
+  webdav: WebDavSettings;
 };
 
 export const defaultRules: RouteRule[] = [
@@ -102,8 +114,12 @@ export const emptyWorkspace: Workspace = {
   tunIpv6: true,
   tunStack: "mixed",
   tunStrictRoute: true,
+  killSwitch: false,
   ruleDefaultAction: "proxy",
   nodeLatencies: {},
+  latencyHistory: {},
+  autoCheckUpdate: true,
+  webdav: { ...defaultWebDavSettings },
 };
 
 export function subscriptionHost(source: string): string {
@@ -265,10 +281,15 @@ export function replaceSubscription(state: Workspace, profile: Subscription): Wo
     const nextId = remapped.get(id) ?? id;
     if (validIds.has(nextId)) nodeLatencies[nextId] = record;
   }
+  const latencyHistory: LatencyHistory = {};
+  for (const [id, samples] of Object.entries(state.latencyHistory ?? {})) {
+    const nextId = remapped.get(id) ?? id;
+    if (validIds.has(nextId)) latencyHistory[nextId] = samples;
+  }
   const autoMihomo = !old && !state.subscriptions.length && !state.mihomoProfile && profile.parsed.mihomo
     ? profile.id
     : state.mihomoProfile;
-  return { ...state, subscriptions, selected: preferredNode(subscriptions, selection), mihomoProfile: autoMihomo, favorites, rules, nodeLatencies };
+  return { ...state, subscriptions, selected: preferredNode(subscriptions, selection), mihomoProfile: autoMihomo, favorites, rules, nodeLatencies, latencyHistory };
 }
 
 function isRule(value: unknown): value is RouteRule {
@@ -366,8 +387,17 @@ export function deserializeWorkspace(raw: string): Workspace {
     tunIpv6: saved.tunIpv6 !== false,
     tunStack: saved.tunStack === "gvisor" || saved.tunStack === "system" ? saved.tunStack : "mixed",
     tunStrictRoute: saved.tunStrictRoute !== false,
+    killSwitch: saved.killSwitch === true,
     ruleDefaultAction: saved.ruleDefaultAction === "direct" ? "direct" : "proxy",
     nodeLatencies: validLatencies(saved.nodeLatencies, known, recoverId),
+    latencyHistory: sanitizeLatencyHistory(
+      saved.latencyHistory && typeof saved.latencyHistory === "object" && !Array.isArray(saved.latencyHistory)
+        ? Object.fromEntries(Object.entries(saved.latencyHistory).map(([id, samples]) => [recoverId(id), samples]))
+        : saved.latencyHistory,
+      known,
+    ),
+    autoCheckUpdate: saved.autoCheckUpdate !== false,
+    webdav: sanitizeWebDavSettings(saved.webdav),
   };
 }
 
@@ -402,7 +432,22 @@ function sanitizeHotkeys(raw: unknown): GlobalHotkeys {
 export function serializeWorkspace(workspace: Workspace): string {
   return JSON.stringify({
     ...workspace,
+    // Never let a stray password field reach disk or an exported backup.
+    webdav: sanitizeWebDavSettings(workspace.webdav),
     version: 2,
     subscriptions: workspace.subscriptions.map(({ parsed: _parsed, ...profile }) => profile),
   });
+}
+
+/** Merge fresh probe results into the latest-record map and bounded history. */
+export function applyLatencyUpdates(
+  state: Workspace,
+  updates: Record<string, LatencyRecord>,
+): Workspace {
+  if (!Object.keys(updates).length) return state;
+  return {
+    ...state,
+    nodeLatencies: { ...state.nodeLatencies, ...updates },
+    latencyHistory: appendLatencySamples(state.latencyHistory ?? {}, updates),
+  };
 }

@@ -1,5 +1,6 @@
 import { nodeRevision, type Fields, type NodeProfile } from './subscription';
 import { compileOutbound } from './outbound';
+import { mihomoNodeSupport, needsMihomoCore } from './mihomoNode';
 import { normalizeIpCidr } from './ip';
 
 export type RuleType = 'domain' | 'domain_suffix' | 'ip_cidr' | 'process_name';
@@ -309,6 +310,9 @@ export function withSelectedOutbound(plan: SessionPlan, tag: string): SessionPla
 }
 
 export function connectionSupport(node: NodeProfile): string | null {
+  // VLESS encryption / XHTTP nodes run through the bundled Mihomo core
+  // as a single-node profile; sing-box cannot run them at all.
+  if (needsMihomoCore(node)) return mihomoNodeSupport(node);
   try { buildConfig(node, 12345); return null; }
   catch (error) { return error instanceof Error ? error.message : '此节点暂不支持连接'; }
 }

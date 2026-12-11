@@ -13,6 +13,7 @@ mod failover;
 mod hotkeys;
 mod logs;
 mod mihomo;
+mod netguard;
 mod netwatch;
 mod network;
 mod probes;
@@ -21,6 +22,7 @@ mod storage;
 mod supervisor;
 mod system_proxy;
 mod telemetry;
+mod webdav;
 
 fn core_command(path: &std::path::Path) -> Command {
     let mut command = Command::new(path);
@@ -115,6 +117,30 @@ fn allocate_stable_port() -> Result<u16, String> {
     allocate_port()
 }
 
+/// LAN IPv4 addresses of this machine, for the Allow-LAN sharing QR code.
+/// Uses the UDP-connect trick (no packet is sent) to find the primary
+/// interface address; returns an empty list when offline.
+#[tauri::command]
+fn lan_addresses() -> Vec<String> {
+    let mut addresses: Vec<String> = Vec::new();
+    for probe in ["8.8.8.8:80", "1.1.1.1:80", "192.168.1.1:80"] {
+        if let Ok(socket) = std::net::UdpSocket::bind("0.0.0.0:0") {
+            if socket.connect(probe).is_ok() {
+                if let Ok(local) = socket.local_addr() {
+                    let ip = local.ip().to_string();
+                    if !local.ip().is_loopback() && !addresses.contains(&ip) {
+                        addresses.push(ip);
+                    }
+                }
+            }
+        }
+        if !addresses.is_empty() {
+            break;
+        }
+    }
+    addresses
+}
+
 #[tauri::command]
 async fn validate_proxy_config(config: serde_json::Value) -> Result<bool, String> {
     tauri::async_runtime::spawn_blocking(move || {
@@ -150,6 +176,7 @@ async fn start_proxy(
     tun_ipv6: Option<bool>,
     tun_stack: Option<String>,
     tun_strict_route: Option<bool>,
+    kill_switch: Option<bool>,
     app: tauri::AppHandle,
 ) -> Result<(), String> {
     tauri::async_runtime::spawn_blocking(move || {
@@ -183,6 +210,7 @@ async fn start_proxy(
                 tun_stack: mihomo::normalize_tun_stack(tun_stack.as_deref().unwrap_or("mixed"))
                     .to_owned(),
                 tun_strict_route: tun_strict_route.unwrap_or(true),
+                kill_switch: kill_switch.unwrap_or(false),
             },
         })
     })
@@ -204,6 +232,7 @@ async fn start_mihomo(
     tun_ipv6: Option<bool>,
     tun_stack: Option<String>,
     tun_strict_route: Option<bool>,
+    kill_switch: Option<bool>,
     app: tauri::AppHandle,
 ) -> Result<(), String> {
     if port < 1024 {
@@ -243,6 +272,7 @@ async fn start_mihomo(
                 tun_stack: mihomo::normalize_tun_stack(tun_stack.as_deref().unwrap_or("mixed"))
                     .to_owned(),
                 tun_strict_route: tun_strict_route.unwrap_or(true),
+                kill_switch: kill_switch.unwrap_or(false),
             },
         })
     })
@@ -1264,6 +1294,30 @@ async fn configure_recovery(enabled: bool, app: tauri::AppHandle) -> Result<(), 
     .map_err(|_| "更新自动恢复设置异常".to_string())?
 }
 #[tauri::command]
+async fn configure_kill_switch(enabled: bool, app: tauri::AppHandle) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        app.state::<ProxyState>().configure_kill_switch(enabled)
+    })
+    .await
+    .map_err(|_| "更新断网保护设置异常".to_string())?
+}
+
+#[tauri::command]
+fn kill_switch_status(state: tauri::State<'_, ProxyState>) -> netguard::KillSwitchStatus {
+    state.kill_switch_status()
+}
+
+#[tauri::command]
+async fn tun_self_check(
+    state: tauri::State<'_, ProxyState>,
+) -> Result<netguard::SelfCheckReport, String> {
+    let (ctx, port) = state
+        .self_check_context()
+        .ok_or("请先连接代理（建议 TUN 模式）再运行自检")?;
+    Ok(netguard::run_tun_self_check(ctx, port).await)
+}
+
+#[tauri::command]
 async fn switch_proxy_node(tag: String, state: tauri::State<'_, ProxyState>) -> Result<(), String> {
     state.switch_node(tag).await
 }
@@ -1592,6 +1646,38 @@ mod subscription_tests {
     use super::*;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
+    #[test]
+    fn subscription_userinfo_header_is_parsed_defensively() {
+        let mut headers = reqwest::header::HeaderMap::new();
+        headers.insert(
+            "subscription-userinfo",
+            "upload=1024; download=2048; total=107374182400; expire=1893456000"
+                .parse()
+                .unwrap(),
+        );
+        let usage = subscription_usage(&headers).unwrap();
+        assert_eq!(usage.upload, Some(1024));
+        assert_eq!(usage.download, Some(2048));
+        assert_eq!(usage.total, Some(107_374_182_400));
+        assert_eq!(usage.expire, Some(1_893_456_000));
+
+        // Unknown, malformed and out-of-range fields are dropped, not fatal.
+        let mut headers = reqwest::header::HeaderMap::new();
+        headers.insert(
+            "subscription-userinfo",
+            "Upload = 10 ; foo=bar; download=oops; total=9999999999999999999; expire=-5"
+                .parse()
+                .unwrap(),
+        );
+        let usage = subscription_usage(&headers).unwrap();
+        assert_eq!(usage.upload, Some(10));
+        assert_eq!(usage.download, None);
+        assert_eq!(usage.total, None);
+        assert_eq!(usage.expire, None);
+
+        assert!(subscription_usage(&reqwest::header::HeaderMap::new()).is_none());
+    }
+
     #[tokio::test]
     async fn explicit_subscription_routes_send_the_custom_header_and_do_not_fall_back() {
         async fn fixture() -> (u16, tokio::task::JoinHandle<String>) {
@@ -1891,6 +1977,15 @@ mod win_reg {
 }
 
 fn main() {
+    // Manual recovery if kill switch rules were left behind by a crash:
+    // run elevated `relaydesk.exe --release-kill-switch`.
+    if std::env::args().nth(1).as_deref() == Some("--release-kill-switch") {
+        std::process::exit(if netguard::cleanup_stale_rules().is_ok() {
+            0
+        } else {
+            1
+        });
+    }
     if let Some(code) = service::cli() {
         std::process::exit(code);
     }
@@ -1899,8 +1994,13 @@ fn main() {
     }
     #[cfg(windows)]
     single_instance::acquire_or_exit();
+    // Remove stale kill switch rules from a previous crash (best effort;
+    // needs the privilege that created them, service rules self-expire).
+    let _ = netguard::cleanup_stale_rules();
     let _ = network::recover();
     let app = tauri::Builder::default()
+        .plugin(tauri_plugin_updater::Builder::new().build())
+        .plugin(tauri_plugin_process::init())
         .manage(ProxyState::default())
         .manage(probes::ProbeBatch::default())
         .manage(probes::ProbeSessions::default())
@@ -2161,6 +2261,9 @@ fn main() {
             close_proxy_connection,
             close_all_connections,
             configure_recovery,
+            configure_kill_switch,
+            kill_switch_status,
+            tun_self_check,
             configure_failover,
             switch_proxy_node,
             set_routing_mode,
@@ -2190,7 +2293,13 @@ fn main() {
             set_system_proxy_guard,
             update_tray_state,
             storage::save_subscription,
-            storage::load_subscription
+            storage::load_subscription,
+            storage::set_secret,
+            storage::has_secret,
+            storage::delete_secret,
+            webdav::webdav_upload,
+            webdav::webdav_download,
+            lan_addresses
         ])
         .build(tauri::generate_context!())
         .expect("failed to build RelayDesk");

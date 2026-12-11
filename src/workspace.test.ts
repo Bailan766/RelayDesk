@@ -224,15 +224,18 @@ describe("encrypted workspace data", () => {
     expect(emptyWorkspace.systemProxyGuard).toBe(true);
     expect(emptyWorkspace.tunStack).toBe("mixed");
     expect(emptyWorkspace.tunStrictRoute).toBe(true);
+    expect(emptyWorkspace.killSwitch).toBe(false);
     const invalidFallback = deserializeWorkspace(JSON.stringify({
       ...JSON.parse(serializeWorkspace(emptyWorkspace)),
       tunStack: "weird",
       systemProxyGuard: "nope",
       tunStrictRoute: "nope",
+      killSwitch: "yes",
     }));
     expect(invalidFallback.tunStack).toBe("mixed");
     expect(invalidFallback.systemProxyGuard).toBe(true);
     expect(invalidFallback.tunStrictRoute).toBe(true);
+    expect(invalidFallback.killSwitch).toBe(false);
   });
 
   it("persists selectionStrategy independently of autoFailover and migrates legacy v2 payloads", () => {

@@ -75,6 +75,9 @@ pub struct SessionOptions {
     pub tun_stack: String,
     #[serde(default = "default_true")]
     pub tun_strict_route: bool,
+    /// Optional kill switch (断网保护), default off. See netguard.rs.
+    #[serde(default)]
+    pub kill_switch: bool,
 }
 
 fn default_true() -> bool {
@@ -93,6 +96,7 @@ impl Default for SessionOptions {
             tun_ipv6: true,
             tun_stack: default_tun_stack(),
             tun_strict_route: true,
+            kill_switch: false,
         }
     }
 }

@@ -67,7 +67,8 @@ fn database(app: &tauri::AppHandle) -> Result<Connection, String> {
          PRAGMA synchronous=NORMAL;
          PRAGMA busy_timeout=5000;
          CREATE TABLE IF NOT EXISTS subscription (id INTEGER PRIMARY KEY CHECK(id = 1), encrypted BLOB NOT NULL);
-         CREATE TABLE IF NOT EXISTS subscription_backup (id INTEGER PRIMARY KEY CHECK(id = 1), encrypted BLOB NOT NULL);",
+         CREATE TABLE IF NOT EXISTS subscription_backup (id INTEGER PRIMARY KEY CHECK(id = 1), encrypted BLOB NOT NULL);
+         CREATE TABLE IF NOT EXISTS secret (name TEXT PRIMARY KEY, encrypted BLOB NOT NULL);",
     )
     .map_err(|_| "无法初始化订阅数据库")?;
     Ok(conn)
@@ -141,6 +142,81 @@ fn load_from(conn: &Connection) -> Result<Option<String>, String> {
 #[tauri::command]
 pub fn save_subscription(app: tauri::AppHandle, data: String) -> Result<(), String> {
     store(&database(&app)?, &data)
+}
+
+/// Named secrets (e.g. the WebDAV password), DPAPI-encrypted at rest and
+/// kept out of the workspace JSON so exports never carry them.
+fn valid_secret_name(name: &str) -> Result<(), String> {
+    if name.is_empty()
+        || name.len() > 64
+        || !name
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+    {
+        return Err("密钥名称无效".into());
+    }
+    Ok(())
+}
+
+pub(crate) fn set_secret_value(
+    app: &tauri::AppHandle,
+    name: &str,
+    value: &str,
+) -> Result<(), String> {
+    valid_secret_name(name)?;
+    if value.len() > 4096 {
+        return Err("密钥内容过长".into());
+    }
+    let conn = database(app)?;
+    let encrypted = transform(value.as_bytes(), true)?;
+    conn.execute(
+        "INSERT INTO secret (name, encrypted) VALUES (?1, ?2)
+         ON CONFLICT(name) DO UPDATE SET encrypted=excluded.encrypted",
+        params![name, encrypted],
+    )
+    .map_err(|_| "无法保存密钥".to_string())?;
+    Ok(())
+}
+
+pub(crate) fn get_secret_value(
+    app: &tauri::AppHandle,
+    name: &str,
+) -> Result<Option<String>, String> {
+    valid_secret_name(name)?;
+    let conn = database(app)?;
+    let mut stmt = conn
+        .prepare("SELECT encrypted FROM secret WHERE name=?1")
+        .map_err(|_| "无法读取密钥")?;
+    let mut rows = stmt.query(params![name]).map_err(|_| "无法读取密钥")?;
+    match rows.next().map_err(|_| "无法读取密钥")? {
+        Some(row) => {
+            let encrypted: Vec<u8> = row.get(0).map_err(|_| "密钥数据无效")?;
+            let plain = transform(&encrypted, false)?;
+            String::from_utf8(plain)
+                .map(Some)
+                .map_err(|_| "密钥数据无效".into())
+        }
+        None => Ok(None),
+    }
+}
+
+#[tauri::command]
+pub fn set_secret(app: tauri::AppHandle, name: String, value: String) -> Result<(), String> {
+    set_secret_value(&app, &name, &value)
+}
+
+#[tauri::command]
+pub fn has_secret(app: tauri::AppHandle, name: String) -> Result<bool, String> {
+    Ok(get_secret_value(&app, &name)?.is_some())
+}
+
+#[tauri::command]
+pub fn delete_secret(app: tauri::AppHandle, name: String) -> Result<(), String> {
+    valid_secret_name(&name)?;
+    let conn = database(&app)?;
+    conn.execute("DELETE FROM secret WHERE name=?1", params![name])
+        .map_err(|_| "无法删除密钥".to_string())?;
+    Ok(())
 }
 
 #[tauri::command]

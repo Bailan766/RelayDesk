@@ -1,5 +1,6 @@
 use crate::{
     failover::{self, Health, Reachability},
+    netguard::{self, KillSwitchEvent, KillSwitchGuard},
     network,
     telemetry::{self, Controller, DnsLogEntry},
 };
@@ -176,6 +177,7 @@ impl Slot {
 #[derive(Default)]
 pub struct Supervisor {
     slot: Mutex<Slot>,
+    kill_switch: KillSwitchGuard,
     closing: AtomicBool,
     control: tokio::sync::Mutex<()>,
     dns_capture_active: AtomicBool,
@@ -190,6 +192,7 @@ pub struct Status {
     session_id: Option<String>,
     node_tag: Option<String>,
     node_health: Option<&'static str>,
+    kill_switch_engaged: bool,
 }
 
 struct NodeCheck {
@@ -280,6 +283,15 @@ impl Supervisor {
                 return Err(error);
             }
         };
+        if plan.options.kill_switch {
+            // Capture node server IPs while the network is healthy; the
+            // kill switch keeps them reachable so the core can reconnect.
+            let endpoints = netguard::node_server_endpoints(&plan.settings.config);
+            let excluded = netguard::resolve_server_ips(&endpoints);
+            self.kill_switch.session_started(true, excluded);
+        } else {
+            self.kill_switch.session_started(false, Vec::new());
+        }
         slot.active = Some(Running {
             session,
             generation: 0,
@@ -295,12 +307,35 @@ impl Supervisor {
     }
 
     pub fn stop(&self) -> Result<(), String> {
-        let mut slot = self.slot.lock().map_err(|_| "代理状态不可用")?;
-        slot.message = None;
-        let result = match slot.active.take() {
-            Some(active) => active.session.stop().or_else(|_| network::recover()),
-            None => return Ok(()),
+        let (taken, via_service) = {
+            let mut slot = self.slot.lock().map_err(|_| "代理状态不可用")?;
+            slot.message = None;
+            let via_service = slot
+                .active
+                .as_ref()
+                .is_some_and(|active| active.session.using_service());
+            (slot.active.take(), via_service)
         };
+        let had_session = taken.is_some();
+        let result = match taken {
+            Some(active) => active.session.stop().or_else(|_| network::recover()),
+            None => Ok(()),
+        };
+        // Intentional stop always releases the kill switch, even if the
+        // session had already been abandoned by recovery.
+        let notice = if via_service {
+            self.kill_switch
+                .on_event_external(KillSwitchEvent::IntentionalStop)
+        } else {
+            self.kill_switch.on_event(KillSwitchEvent::IntentionalStop)
+        };
+        if let Some(notice) = notice {
+            self.record_notice("warn", notice);
+        }
+        let mut slot = self.slot.lock().map_err(|_| "代理状态不可用")?;
+        if !had_session {
+            return result;
+        }
         if result.is_ok() {
             slot.record("info", "已停止代理并结束网络接管");
         } else {
@@ -322,6 +357,7 @@ impl Supervisor {
                 session_id: None,
                 node_tag: None,
                 node_health: None,
+                kill_switch_engaged: self.kill_switch.status().engaged,
             };
         };
         let phase = match &slot.active {
@@ -353,6 +389,7 @@ impl Supervisor {
             node_health: running
                 .filter(|active| active.plan.monitors_node() || active.plan.monitors_mihomo())
                 .map(|active| active.health.state.name()),
+            kill_switch_engaged: self.kill_switch.status().engaged,
         }
     }
 
@@ -1085,6 +1122,57 @@ impl Supervisor {
         }
     }
 
+    pub fn configure_kill_switch(&self, enabled: bool) -> Result<(), String> {
+        let via_service = {
+            let mut slot = self.slot.lock().map_err(|_| "代理状态不可用")?;
+            if let Some(active) = slot.active.as_mut() {
+                active.plan.options.kill_switch = enabled;
+                if enabled && !self.kill_switch.status().session_expected {
+                    let endpoints = netguard::node_server_endpoints(&active.plan.settings.config);
+                    let excluded = netguard::resolve_server_ips(&endpoints);
+                    self.kill_switch.session_started(true, excluded);
+                }
+                active.session.using_service()
+            } else {
+                false
+            }
+        };
+        let notice = if via_service {
+            self.kill_switch
+                .on_event_external(KillSwitchEvent::SetEnabled(enabled))
+        } else {
+            self.kill_switch
+                .on_event(KillSwitchEvent::SetEnabled(enabled))
+        };
+        if let Some(notice) = notice {
+            self.record_notice("warn", notice);
+        }
+        Ok(())
+    }
+
+    pub fn kill_switch_status(&self) -> netguard::KillSwitchStatus {
+        self.kill_switch.status()
+    }
+
+    /// Context for the TUN self-check, from the live session if any.
+    pub fn self_check_context(&self) -> Option<(netguard::SelfCheckContext, u16)> {
+        let slot = self.slot.lock().ok()?;
+        let active = slot.active.as_ref()?;
+        Some((
+            netguard::SelfCheckContext {
+                mode: active.plan.mode.clone(),
+                core: match active.plan.settings.core {
+                    network::Core::Singbox => "sing-box".into(),
+                    network::Core::Mihomo => "Mihomo".into(),
+                },
+                routing_mode: active.plan.routing_mode.name().into(),
+                tun_interface: active.session.active_tun_interface(),
+                node_servers: netguard::node_server_endpoints(&active.plan.settings.config),
+            },
+            active.session.port,
+        ))
+    }
+
     pub fn configure_recovery(&self, enabled: bool) -> Result<(), String> {
         let mut slot = self.slot.lock().map_err(|_| "代理状态不可用")?;
         if let Some(active) = slot.active.as_mut() {
@@ -1094,11 +1182,48 @@ impl Supervisor {
         Ok(())
     }
 
+    /// Engage the kill switch as soon as the core is seen dead, release it
+    /// when the core is healthy again. Runs outside the slot lock because
+    /// the local executor spawns netsh.
+    fn observe_kill_switch(&self) {
+        if !self.kill_switch.status().enabled {
+            return;
+        }
+        let observed = {
+            let Ok(slot) = self.slot.try_lock() else {
+                return;
+            };
+            slot.active
+                .as_ref()
+                .map(|active| (active.session.running(), active.session.using_service()))
+        };
+        let Some((running, via_service)) = observed else {
+            return;
+        };
+        let event = if running {
+            if !self.kill_switch.status().engaged {
+                return;
+            }
+            KillSwitchEvent::CoreHealthy
+        } else {
+            KillSwitchEvent::CoreDiedUnexpectedly
+        };
+        let notice = if via_service {
+            self.kill_switch.on_event_external(event)
+        } else {
+            self.kill_switch.on_event(event)
+        };
+        if let Some(notice) = notice {
+            self.record_notice("warn", notice);
+        }
+    }
+
     fn tick(&self) {
         self.tick_using(Plan::start);
     }
 
     fn tick_using(&self, launch: impl FnOnce(&Plan) -> Result<network::Session, String>) {
+        self.observe_kill_switch();
         let pending = {
             let Ok(mut slot) = self.slot.try_lock() else {
                 return;
@@ -1157,6 +1282,11 @@ impl Supervisor {
                 if let Ok(mut slot) = self.slot.lock() {
                     slot.message = Some(message);
                     slot.record("warn", message);
+                }
+                // Recovery gave up: release the kill switch so the machine
+                // is never left permanently offline.
+                if let Some(notice) = self.kill_switch.on_event(KillSwitchEvent::SessionAbandoned) {
+                    self.record_notice("warn", notice);
                 }
                 return;
             };

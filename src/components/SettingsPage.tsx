@@ -1,7 +1,10 @@
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { useEffect, useRef, useState, type KeyboardEvent } from "react";
+import QRCode from "qrcode";
 import { decryptBackup, encryptBackup, isEncryptedBackup } from "../backupCrypto";
+import { checkSignedUpdate, updateProgressPercent, type SignedUpdate } from "../updater";
+import { webDavConfigured, webDavFileUrl, type WebDavSettings } from "../webdav";
 import { selectionStrategies, type SelectionStrategy } from "../workbench";
 import {
   defaultHotkeys,
@@ -85,6 +88,7 @@ export function SettingsPage({
   serviceStatus,
   serviceBusy,
   hotkeyErrors,
+  runningPort,
   onInstallService,
   onUninstallService,
   onSave,
@@ -97,6 +101,7 @@ export function SettingsPage({
   serviceStatus: TunServiceStatus | null;
   serviceBusy: boolean;
   hotkeyErrors?: HotkeyErrors;
+  runningPort?: number;
   onInstallService: () => void;
   onUninstallService: () => void;
   onSave: (edit: (previous: Workspace) => Workspace) => Promise<void>;
@@ -117,6 +122,14 @@ export function SettingsPage({
   const [cryptoBusy, setCryptoBusy] = useState(false);
   const [error, setError] = useState("");
   const backupInputRef = useRef<HTMLInputElement>(null);
+  const [signedUpdate, setSignedUpdate] = useState<SignedUpdate | null>(null);
+  const [signedProgress, setSignedProgress] = useState<{ downloaded: number; total: number | null }>();
+  const [webdavDraft, setWebdavDraft] = useState<WebDavSettings>(workspace.webdav);
+  const [webdavPassword, setWebdavPassword] = useState("");
+  const [hasWebdavPassword, setHasWebdavPassword] = useState(false);
+  const [webdavBusy, setWebdavBusy] = useState(false);
+  const [lanIps, setLanIps] = useState<string[]>([]);
+  const [lanQr, setLanQr] = useState("");
 
   function saveHotkey(field: keyof GlobalHotkeys, value: string) {
     void onSave(s => ({
@@ -153,6 +166,141 @@ export function SettingsPage({
       setError(typeof failure === "string" ? failure : "下载或安装更新失败");
       setUpdateInstalling(false);
       setUpdateProgress(undefined);
+    }
+  }
+
+  useEffect(() => {
+    setWebdavDraft(workspace.webdav);
+  }, [workspace.webdav]);
+
+  useEffect(() => {
+    if (!isTauri()) return;
+    void invoke<boolean>("has_secret", { name: "webdav-password" })
+      .then(setHasWebdavPassword)
+      .catch(() => {});
+  }, []);
+
+  const lanPort = runningPort ?? workspace.proxyPort ?? 17890;
+  useEffect(() => {
+    if (!isTauri() || !workspace.allowLan) {
+      setLanIps([]);
+      setLanQr("");
+      return;
+    }
+    let cancelled = false;
+    void invoke<string[]>("lan_addresses")
+      .then(async ips => {
+        if (cancelled) return;
+        setLanIps(ips);
+        if (ips[0]) {
+          const dataUrl = await QRCode.toDataURL(`http://${ips[0]}:${lanPort}`, {
+            width: 180,
+            margin: 1,
+          }).catch(() => "");
+          if (!cancelled) setLanQr(dataUrl);
+        } else {
+          setLanQr("");
+        }
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [workspace.allowLan, lanPort]);
+
+  async function checkForUpdates() {
+    setUpdateChecking(true);
+    setError("");
+    try {
+      const signed = await checkSignedUpdate({ proxyPort: runningPort });
+      if (signed) {
+        setSignedUpdate(signed);
+        setUpdateInfo(undefined);
+        setFeedback(`发现新版本 v${signed.version}（签名校验更新）`);
+        return;
+      }
+      // No signed manifest yet (older release line): legacy GitHub check.
+      const info = await invoke<AppUpdateInfo>("check_app_update");
+      setUpdateInfo(info);
+      setFeedback(info.hasUpdate ? `发现新版本 v${info.latest}` : `当前已是最新版本 v${info.current}`);
+    } catch (failure) {
+      setError(typeof failure === "string" ? failure : "检查更新失败");
+    } finally {
+      setUpdateChecking(false);
+    }
+  }
+
+  async function installSignedUpdate() {
+    if (!signedUpdate || updateInstalling) return;
+    setUpdateInstalling(true);
+    setSignedProgress({ downloaded: 0, total: null });
+    setError("");
+    try {
+      await signedUpdate.install((downloaded, total) => setSignedProgress({ downloaded, total }));
+      setFeedback("更新已下载并校验，正在安装并重启…");
+    } catch (failure) {
+      setError(typeof failure === "string" ? failure : "签名更新下载或安装失败");
+      setUpdateInstalling(false);
+      setSignedProgress(undefined);
+    }
+  }
+
+  async function saveWebdavSettings() {
+    await onSave(s => ({ ...s, webdav: { ...webdavDraft, url: webdavDraft.url.trim(), username: webdavDraft.username.trim() } }));
+    if (webdavPassword) {
+      await invoke("set_secret", { name: "webdav-password", value: webdavPassword });
+      setHasWebdavPassword(true);
+      setWebdavPassword("");
+    }
+  }
+
+  async function webdavUpload() {
+    if (webdavBusy) return;
+    setWebdavBusy(true);
+    setError("");
+    try {
+      if (exportPassword.length < 4) {
+        throw new Error("上传前请先在上方填写至少 4 位的备份加密密码，云端只保存加密备份");
+      }
+      await saveWebdavSettings();
+      const encrypted = await encryptBackup(serializeWorkspace(workspace), exportPassword);
+      await invoke("webdav_upload", {
+        url: webDavFileUrl(webdavDraft),
+        username: webdavDraft.username.trim(),
+        password: null,
+        content: encrypted,
+      });
+      const now = Date.now();
+      await onSave(s => ({ ...s, webdav: { ...s.webdav, lastSyncAt: now } }));
+      setFeedback("已加密上传备份到 WebDAV");
+    } catch (failure) {
+      setError(failure instanceof Error ? failure.message : typeof failure === "string" ? failure : "WebDAV 上传失败");
+    } finally {
+      setWebdavBusy(false);
+    }
+  }
+
+  async function webdavDownload() {
+    if (webdavBusy) return;
+    setWebdavBusy(true);
+    setError("");
+    try {
+      await saveWebdavSettings();
+      const raw = await invoke<string>("webdav_download", {
+        url: webDavFileUrl(webdavDraft),
+        username: webdavDraft.username.trim(),
+        password: null,
+      });
+      const plain = isEncryptedBackup(raw)
+        ? await decryptBackup(raw, exportPassword)
+        : raw;
+      const restored = deserializeWorkspace(plain);
+      await onSave(() => ({ ...restored, webdav: { ...workspace.webdav, lastSyncAt: Date.now() } }));
+      setFeedback(`已从 WebDAV 恢复备份（含 ${restored.subscriptions.length} 份订阅与 ${restored.rules.length} 条规则）`);
+    } catch (failure) {
+      setError(failure instanceof Error ? failure.message : typeof failure === "string" ? failure : "WebDAV 下载恢复失败");
+    } finally {
+      setWebdavBusy(false);
     }
   }
 
@@ -283,6 +431,32 @@ export function SettingsPage({
             <span>{workspace.allowLan ? "允许" : "仅本机"}</span>
           </label>
         </div>
+        {workspace.allowLan && (
+          <div className="setting-item" style={{ alignItems: "flex-start" }}>
+            <div className="setting-label">
+              <strong>局域网共享</strong>
+              <small>
+                {lanIps[0]
+                  ? `同局域网设备把 HTTP/SOCKS5 代理设为 ${lanIps[0]}:${lanPort} 即可接入${runningPort ? "" : "（连接后端口以实际运行为准）"}`
+                  : "未检测到局域网地址，请确认已连接 Wi-Fi / 有线网络"}
+              </small>
+              {lanIps[0] && (
+                <small style={{ fontFamily: "ui-monospace, Consolas, monospace" }}>
+                  http://{lanIps[0]}:{lanPort} · socks5://{lanIps[0]}:{lanPort}
+                </small>
+              )}
+            </div>
+            {lanQr && (
+              <img
+                src={lanQr}
+                alt={`局域网代理地址二维码 http://${lanIps[0]}:${lanPort}`}
+                width={132}
+                height={132}
+                style={{ borderRadius: 8, background: "#fff", padding: 6 }}
+              />
+            )}
+          </div>
+        )}
         <FixedPortSetting
           key={String(workspace.proxyPort)}
           value={workspace.proxyPort}
@@ -469,6 +643,23 @@ export function SettingsPage({
               onChange={e => void onSave(s => ({ ...s, autoReconnect: e.target.checked }))}
             />
             <span>开启</span>
+          </label>
+        </div>
+        <div className="setting-item">
+          <div className="setting-label">
+            <strong>断网保护（Kill Switch）</strong>
+            <small>
+              默认关闭。开启后，内核意外退出且自动恢复期间，Windows 防火墙会阻断直连流量（节点服务器与局域网除外），防止真实 IP 泄漏；恢复成功、主动断开或退出应用时自动解除。需要管理员权限或已安装 TUN 服务；规则模式的直连流量在正常连接时不受影响。
+            </small>
+          </div>
+          <label className="checkbox-inline">
+            <input
+              type="checkbox"
+              checked={workspace.killSwitch}
+              disabled={!ready}
+              onChange={e => void onSave(s => ({ ...s, killSwitch: e.target.checked }))}
+            />
+            <span>{workspace.killSwitch ? "已开启" : "关闭"}</span>
           </label>
         </div>
         <div className="setting-item">
@@ -773,27 +964,151 @@ export function SettingsPage({
       </section>
 
       <section className="panel">
+        <div className="panel-head"><h2>WebDAV 备份同步</h2></div>
+        <div className="setting-item" style={{ alignItems: "flex-start" }}>
+          <div className="setting-label">
+            <strong>同步到 WebDAV（坚果云 / Nextcloud 等）</strong>
+            <small>
+              上传的是上方密码加密后的备份，云端看不到订阅内容；WebDAV 密码经 Windows DPAPI 保存在本机，不进入备份文件。
+              {workspace.webdav.lastSyncAt
+                ? `上次同步 ${new Date(workspace.webdav.lastSyncAt).toLocaleString()}`
+                : "尚未同步过"}
+            </small>
+          </div>
+          <div style={{ display: "grid", gap: 8, justifyItems: "end" }}>
+            <div style={{ display: "flex", gap: 8, flexWrap: "wrap", alignItems: "center", justifyContent: "flex-end" }}>
+              <input
+                aria-label="WebDAV 服务器地址"
+                placeholder="https://dav.example.com/dav"
+                value={webdavDraft.url}
+                disabled={!ready || webdavBusy}
+                style={{ width: 250 }}
+                onChange={e => setWebdavDraft(d => ({ ...d, url: e.target.value }))}
+              />
+              <input
+                aria-label="WebDAV 用户名"
+                placeholder="用户名"
+                value={webdavDraft.username}
+                disabled={!ready || webdavBusy}
+                style={{ width: 130 }}
+                onChange={e => setWebdavDraft(d => ({ ...d, username: e.target.value }))}
+              />
+              <input
+                type="password"
+                aria-label="WebDAV 密码"
+                placeholder={hasWebdavPassword ? "密码已保存（留空不改）" : "WebDAV 密码 / 应用密码"}
+                value={webdavPassword}
+                disabled={!ready || webdavBusy}
+                style={{ width: 190 }}
+                onChange={e => setWebdavPassword(e.target.value)}
+              />
+              <input
+                aria-label="WebDAV 远端路径"
+                placeholder="relaydesk/relaydesk-backup.enc.json"
+                value={webdavDraft.remotePath}
+                disabled={!ready || webdavBusy}
+                style={{ width: 250 }}
+                onChange={e => setWebdavDraft(d => ({ ...d, remotePath: e.target.value }))}
+              />
+            </div>
+            <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
+              <button
+                type="button"
+                className="mini-btn"
+                disabled={!ready || webdavBusy || !isTauri()}
+                onClick={() => void saveWebdavSettings()
+                  .then(() => setFeedback("已保存 WebDAV 设置"))
+                  .catch(failure => setError(typeof failure === "string" ? failure : "保存 WebDAV 设置失败"))}
+              >
+                保存设置
+              </button>
+              <button
+                type="button"
+                className="mini-btn is-primary"
+                disabled={!ready || webdavBusy || !isTauri() || !webDavConfigured(webdavDraft)}
+                onClick={() => void webdavUpload()}
+              >
+                {webdavBusy ? "同步中…" : "加密上传到 WebDAV"}
+              </button>
+              <button
+                type="button"
+                className="mini-btn"
+                disabled={!ready || busy || running || webdavBusy || !isTauri() || !webDavConfigured(webdavDraft)}
+                onClick={() => void webdavDownload()}
+              >
+                从 WebDAV 恢复
+              </button>
+            </div>
+            <small>恢复会覆盖当前工作区；加密备份使用上方「导出备份加密密码」解密。</small>
+          </div>
+        </div>
+      </section>
+
+      <section className="panel">
         <div className="panel-head">
           <h2>关于与开源</h2>
           <button
             type="button"
             className="mini-btn"
             disabled={!isTauri() || updateChecking}
-            onClick={() => {
-              setUpdateChecking(true);
-              setError("");
-              void invoke<AppUpdateInfo>("check_app_update")
-                .then(info => {
-                  setUpdateInfo(info);
-                  setFeedback(info.hasUpdate ? `发现新版本 v${info.latest}` : `当前已是最新版本 v${info.current}`);
-                })
-                .catch(failure => setError(typeof failure === "string" ? failure : "检查更新失败"))
-                .finally(() => setUpdateChecking(false));
-            }}
+            onClick={() => void checkForUpdates()}
           >
             {updateChecking ? "检查中…" : "检查更新"}
           </button>
         </div>
+        <div className="setting-item">
+          <div className="setting-label">
+            <strong>启动时自动检查更新</strong>
+            <small>静默检查 GitHub Releases 的签名更新清单，有新版本时在顶部提醒，不自动安装</small>
+          </div>
+          <label className="checkbox-inline">
+            <input
+              type="checkbox"
+              checked={workspace.autoCheckUpdate}
+              disabled={!ready}
+              onChange={e => void onSave(s => ({ ...s, autoCheckUpdate: e.target.checked }))}
+            />
+            <span>{workspace.autoCheckUpdate ? "已开启" : "已关闭"}</span>
+          </label>
+        </div>
+        {signedUpdate && (
+          <div className="notice is-warn" role="status" style={{ marginBottom: 12, display: "grid", gap: 8 }}>
+            <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 10, flexWrap: "wrap" }}>
+              <span>
+                发现新版本 <strong>v{signedUpdate.version}</strong>（当前 v{signedUpdate.currentVersion}）· 安装包经签名校验
+              </span>
+              <button
+                type="button"
+                className="mini-btn is-primary"
+                disabled={updateInstalling}
+                onClick={() => void installSignedUpdate()}
+              >
+                {updateInstalling ? "下载安装中…" : "下载并安装，完成后重启"}
+              </button>
+            </div>
+            {signedUpdate.notes && <small style={{ whiteSpace: "pre-wrap" }}>{signedUpdate.notes.slice(0, 600)}</small>}
+            {updateInstalling && signedProgress && (
+              <div className="probe-progress" style={{ marginBottom: 0 }}>
+                <div style={{ display: "flex", justifyContent: "space-between", fontSize: 12 }}>
+                  <span>正在下载签名更新包…</span>
+                  <span>
+                    {(signedProgress.downloaded / (1024 * 1024)).toFixed(1)}
+                    {signedProgress.total ? ` / ${(signedProgress.total / (1024 * 1024)).toFixed(1)}` : ""} MiB
+                    {updateProgressPercent(signedProgress.downloaded, signedProgress.total) != null
+                      ? ` · ${updateProgressPercent(signedProgress.downloaded, signedProgress.total)}%`
+                      : ""}
+                  </span>
+                </div>
+                <div className="probe-progress-track">
+                  <div
+                    className="probe-progress-fill"
+                    style={{ width: `${updateProgressPercent(signedProgress.downloaded, signedProgress.total) ?? 45}%` }}
+                  />
+                </div>
+              </div>
+            )}
+          </div>
+        )}
         {updateInfo?.hasUpdate && (
           <div className="notice is-warn" role="status" style={{ marginBottom: 12, display: "grid", gap: 8 }}>
             <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 10, flexWrap: "wrap" }}>

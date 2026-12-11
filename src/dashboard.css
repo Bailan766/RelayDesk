@@ -898,6 +898,37 @@
   accent-color: var(--md-sys-color-primary);
 }
 
+.subscription-quota.is-usage-warning progress {
+  accent-color: #d97706;
+}
+
+.subscription-quota.is-usage-critical progress {
+  accent-color: var(--danger);
+}
+
+.subscription-meta .is-usage-warning {
+  color: #d97706;
+  font-weight: 600;
+}
+
+.subscription-meta .is-usage-critical {
+  color: var(--danger);
+  font-weight: 600;
+}
+
+.subscription-usage-warning {
+  margin: 0;
+  font-size: 12px;
+}
+
+.subscription-usage-warning.is-usage-warning {
+  color: #d97706;
+}
+
+.subscription-usage-warning.is-usage-critical {
+  color: var(--danger);
+}
+
 /* Mihomo Strategy Groups */
 .mihomo-groups {
   margin-top: 14px;

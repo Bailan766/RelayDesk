@@ -33,6 +33,7 @@ import {
   type SessionPlan,
 } from "./config";
 import { applyMihomoOverride, type MihomoOverride } from "./mihomoOverride";
+import { buildSingleNodeMihomoConfig, needsMihomoCore } from "./mihomoNode";
 import { ConnectionMonitor, TrafficSidebar, useTelemetry } from "./telemetry";
 import { RulesEditor } from "./components/RulesEditor";
 import { SettingsPage, type HotkeyErrors, type TunServiceStatus } from "./components/SettingsPage";
@@ -46,6 +47,7 @@ import { ConnectionWorkbench, type ConnectionEvent } from "./components/Connecti
 import { RuleWorkflow } from "./components/RuleWorkflow";
 import { chooseFasterNode, selectionCooldownRemaining, type SelectionStrategy } from "./workbench";
 import { useWorkspace } from "./useWorkspace";
+import { checkSignedUpdate, type SignedUpdate } from "./updater";
 import {
   entryModes,
   fallbackGroups,
@@ -58,6 +60,7 @@ import {
   isInfoNodeName,
   preferredNode,
   type EntryMode,
+  applyLatencyUpdates,
   type LatencyRecord,
   type RoutingMode,
   type SubscriptionRequest,
@@ -117,8 +120,11 @@ function App() {
     tunIpv6,
     tunStack,
     tunStrictRoute,
+    killSwitch,
     ruleDefaultAction,
     nodeLatencies,
+    latencyHistory,
+    autoCheckUpdate,
   } = work.workspace;
   const nodeAutoFailover = selectionStrategy !== "manual";
 
@@ -237,6 +243,38 @@ function App() {
     return withMihomoCustomRules(applyMihomoOverride(raw, overrideConfig), rules, ruleNodeNameMap);
   }
 
+  // VLESS encryption / XHTTP nodes cannot run on the bundled sing-box;
+  // they run as a single-node Mihomo profile through the same session and
+  // TUN machinery as Mihomo original configs. The synthetic runningOriginal
+  // id marks this state so profile-only actions stay disabled.
+  const mihomoNodeSessionId = (node: NodeProfile) => `mihomo-node:${node.id}`;
+
+  async function startMihomoNode(node: NodeProfile, localPort: number, entryMode: EntryMode) {
+    const raw = buildSingleNodeMihomoConfig(node);
+    if (!raw) throw new Error("此节点的 encryption/XHTTP 参数无法转换为 Mihomo 配置");
+    await invoke("start_mihomo", {
+      config: withMihomoCustomRules(raw, rules, ruleNodeNameMap),
+      port: localPort,
+      mode: entryMode,
+      routingMode: work.workspace.routingMode,
+      autoReconnect,
+      autoFailover: false,
+      selections: {},
+      allowLan,
+      bypass: systemProxyBypass,
+      tunIpv6,
+      tunStack,
+      tunStrictRoute,
+      killSwitch,
+    });
+    session.current = undefined;
+    setRunningNode(node);
+    setRunningOriginal({ id: mihomoNodeSessionId(node), name: node.name, content: "" });
+    setLiveRouting(work.workspace.routingMode);
+    setAppliedRulesKey(currentRulesKey);
+    recordConnectionEvent("连接线路（Mihomo 内核）", node.name);
+  }
+
   useEffect(() => {
     document.documentElement.dataset.theme = theme;
   }, [theme]);
@@ -244,6 +282,17 @@ function App() {
   useEffect(() => {
     setLatencies(prev => ({ ...nodeLatencies, ...prev }));
   }, [nodeLatencies]);
+
+  const [startupUpdate, setStartupUpdate] = useState<SignedUpdate | null>(null);
+  const startupUpdateChecked = useRef(false);
+  useEffect(() => {
+    if (!work.ready || !autoCheckUpdate || startupUpdateChecked.current) return;
+    startupUpdateChecked.current = true;
+    // Silent: a failed check (offline, no signed manifest yet) never blocks startup.
+    void checkSignedUpdate().then(update => {
+      if (update) setStartupUpdate(update);
+    });
+  }, [work.ready, autoCheckUpdate]);
 
   async function refreshServiceStatus() {
     if (!isTauri()) return;
@@ -426,6 +475,13 @@ function App() {
   }, [autoReconnect, work.ready]);
 
   useEffect(() => {
+    if (!isTauri() || !work.ready) return;
+    void invoke("configure_kill_switch", { enabled: killSwitch }).catch(() =>
+      setSettingsError("无法更新当前会话的断网保护设置"),
+    );
+  }, [killSwitch, work.ready]);
+
+  useEffect(() => {
     if (!isTauri() || !running || !work.ready) return;
     const groups = runningOriginal ? [] : fallbackGroups(session.current, subscriptions, starred, latencies);
     const enabled = runningOriginal ? savedAutoFailover : nodeAutoFailover;
@@ -522,9 +578,8 @@ function App() {
         setSelectionMessage(`已切换到 ${loaded.node.name}，快 ${decision.improvement} ms；两分钟内保持该线路。`);
         recordConnectionEvent("延迟择优切换", `${loaded.node.name} · ${decision.milliseconds} ms`);
         await saveSettings(state => ({
-          ...state,
+          ...applyLatencyUpdates(state, updates),
           selected: preferredNode(state.subscriptions, loaded.node.id),
-          nodeLatencies: { ...state.nodeLatencies, ...updates },
         }));
       } catch (error) {
         if (!cancelled && tickGeneration === selectionGeneration.current) {
@@ -815,9 +870,8 @@ function App() {
             const record: LatencyRecord = { revision: rev, label: `${best.ms} ms`, milliseconds: best.ms, testedAt: Date.now() };
             setLatencies(prev => ({ ...prev, [best.entry.node.id]: record }));
             await saveSettings(state => ({
-              ...state,
+              ...applyLatencyUpdates(state, { [best.entry.node.id]: record }),
               selected: preferredNode(state.subscriptions, best.entry.node.id),
-              nodeLatencies: { ...state.nodeLatencies, [best.entry.node.id]: record },
             }));
             const verifiedMs = await invoke<number>("check_connection", { port: targetPort, probeUrl });
             if (epoch === diagnosticsEpoch.current) {
@@ -862,6 +916,7 @@ function App() {
       tunIpv6,
       tunStack,
       tunStrictRoute,
+      killSwitch,
     });
   }
 
@@ -896,6 +951,37 @@ function App() {
 
   async function connectNode(node: NodeProfile) {
     if (busy || recovering || !isTauri() || unavailableNodes.get(node.id)) return;
+    if (needsMihomoCore(node)) {
+      if (running && runningOriginal?.id === mihomoNodeSessionId(node)) return;
+      selectionGeneration.current += 1;
+      setBusy(true);
+      setConnectionError("");
+      resetDiagnostics();
+      setRecoveryMessage("");
+      try {
+        if (running) {
+          await invoke("stop_proxy");
+          clearSession();
+        }
+        await saveSettings(state => ({
+          ...state,
+          selected: preferredNode(state.subscriptions, node.id),
+          mihomoProfile: undefined,
+        }));
+        const localPort = proxyPort ?? (await invoke<number>("allocate_stable_port"));
+        await startMihomoNode(node, localPort, mode);
+        lastSelectionSwitch.current = Date.now();
+        setPort(localPort);
+        setRunning(true);
+        void checkProxy(localPort, true);
+      } catch (e) {
+        clearSession();
+        setConnectionError(typeof e === "string" ? e : e instanceof Error ? e.message : "连接失败");
+      } finally {
+        setBusy(false);
+      }
+      return;
+    }
     const remember = () =>
       saveSettings(state => ({
         ...state,
@@ -978,6 +1064,7 @@ function App() {
         tunIpv6,
         tunStack,
         tunStrictRoute,
+        killSwitch,
       });
       session.current = next;
       setRunningNode(node);
@@ -1043,6 +1130,7 @@ function App() {
         tunIpv6,
         tunStack,
         tunStrictRoute,
+        killSwitch,
       });
       setRunningOriginal({ id: profile.id, name: profile.name, content: profile.content });
       setLiveRouting(originalMode);
@@ -1087,7 +1175,8 @@ function App() {
     testingRef.current = true;
     setTesting(true);
     setConnectionError("");
-    const queue = items.filter(node => !unavailableNodes.get(node.id));
+    const queue = items.filter(node => !unavailableNodes.get(node.id)
+      && !(probeMode === "url" && needsMihomoCore(node)));
     if (!queue.length) {
       testingRef.current = false;
       setTesting(false);
@@ -1187,10 +1276,7 @@ function App() {
 
       await Promise.all(Array.from({ length: Math.min(concurrency, queue.length) }, testQueue));
       if (Object.keys(updates).length) {
-        await saveSettings(state => ({
-          ...state,
-          nodeLatencies: { ...state.nodeLatencies, ...updates },
-        }));
+        await saveSettings(state => applyLatencyUpdates(state, updates));
       }
     } catch (e) {
       setConnectionError(typeof e === "string" ? e : "启动测速失败");
@@ -1315,11 +1401,14 @@ function App() {
         tunIpv6,
         tunStack,
         tunStrictRoute,
+        killSwitch,
       });
       setRunningOriginal({ id: originalProfile.id, name: originalProfile.name, content: originalProfile.content });
       setLiveRouting(originalMode);
       setAppliedRulesKey(currentRulesKey);
       recordConnectionEvent("连接 Mihomo 原配置", originalProfile.name);
+    } else if (preferred && needsMihomoCore(preferred)) {
+      await startMihomoNode(preferred, localPort, targetMode);
     } else if (preferred) {
       const next = await prepareSession(preferred, localPort);
       await invoke("start_proxy", {
@@ -1334,6 +1423,7 @@ function App() {
         tunIpv6,
         tunStack,
         tunStrictRoute,
+        killSwitch,
       });
       session.current = next;
       setRunningNode(preferred);
@@ -1607,7 +1697,7 @@ function App() {
           <div className="brand-mark"><Cat size={18} /></div>
           <div>
             <strong>RelayDesk</strong>
-            <small>v1.8.1</small>
+            <small>v2.0.0</small>
           </div>
         </div>
         <nav>
@@ -1634,6 +1724,15 @@ function App() {
       </aside>
 
       <div className="workspace">
+        {startupUpdate && (
+          <div className="notice is-warn" role="status" style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 10, flexWrap: "wrap" }}>
+            <span>发现新版本 <strong>v{startupUpdate.version}</strong>（当前 v{startupUpdate.currentVersion}），签名校验更新已就绪。</span>
+            <span style={{ display: "flex", gap: 6 }}>
+              <button type="button" className="mini-btn is-primary" onClick={() => setPage("设置")}>前往更新</button>
+              <button type="button" className="mini-btn" onClick={() => { void startupUpdate.close(); setStartupUpdate(null); }}>稍后</button>
+            </span>
+          </div>
+        )}
         <header>
           <div className="header-left">
             <span className={`status-inline ${statusStateClass}`}>
@@ -1777,6 +1876,7 @@ function App() {
 
             {page === "节点" && (
               <NodesPage
+                latencyHistory={latencyHistory}
                 running={running}
                 busy={busy}
                 recovering={recovering}
@@ -1886,7 +1986,8 @@ function App() {
                     const remaining = state.subscriptions.filter(item => item.id !== profile.id);
                     const nodeIds = new Set(profile.parsed.nodes.map(node => node.id));
                     const nextLatencies = { ...state.nodeLatencies };
-                    for (const id of nodeIds) delete nextLatencies[id];
+                    const nextHistory = { ...state.latencyHistory };
+                    for (const id of nodeIds) { delete nextLatencies[id]; delete nextHistory[id]; }
                     return {
                       ...state,
                       subscriptions: remaining,
@@ -1894,6 +1995,7 @@ function App() {
                       mihomoProfile: state.mihomoProfile === profile.id ? undefined : state.mihomoProfile,
                       favorites: state.favorites.filter(id => !nodeIds.has(id)),
                       nodeLatencies: nextLatencies,
+                      latencyHistory: nextHistory,
                     };
                   })
                 }
@@ -1964,6 +2066,7 @@ function App() {
                 serviceStatus={serviceStatus}
                 serviceBusy={serviceBusy}
                 hotkeyErrors={hotkeyErrors}
+                runningPort={running ? port : undefined}
                 onInstallService={() => void handleInstallService()}
                 onUninstallService={() => void handleUninstallService()}
                 onSave={saveSettings}
