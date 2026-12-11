@@ -829,10 +829,37 @@ fn validate_rule(
 /// auto_route can capture the core's own connection to the node server
 /// and loop it back into the TUN, breaking nodes that work fine over
 /// the system proxy (notably UDP-based protocols such as Hysteria2).
+/// Only globally routable node servers need a TUN route exclusion.
+/// Loopback/private/link-local servers are never captured by auto-route,
+/// and excluding them (notably 127.0.0.1/32) breaks core startup/DNS
+/// hijack under strict_route.
+fn needs_route_exclusion(ip: std::net::IpAddr) -> bool {
+    match ip {
+        std::net::IpAddr::V4(v4) => {
+            !v4.is_loopback()
+                && !v4.is_private()
+                && !v4.is_link_local()
+                && !v4.is_multicast()
+                && !v4.is_unspecified()
+                && !v4.is_broadcast()
+        }
+        std::net::IpAddr::V6(v6) => {
+            !v6.is_loopback()
+                && !v6.is_unique_local()
+                && !v6.is_unicast_link_local()
+                && !v6.is_multicast()
+                && !v6.is_unspecified()
+        }
+    }
+}
+
 fn tun_route_exclusions(outbounds: &[Value], endpoints: &[Value]) -> Vec<String> {
     let mut exclusions: Vec<String> = Vec::new();
     let mut push_ip = |value: Option<&str>| {
-        if let Some(ip) = value.and_then(|text| text.parse::<std::net::IpAddr>().ok()) {
+        if let Some(ip) = value
+            .and_then(|text| text.parse::<std::net::IpAddr>().ok())
+            .filter(|ip| needs_route_exclusion(*ip))
+        {
             let prefix = if ip.is_ipv4() { 32 } else { 128 };
             let cidr = format!("{ip}/{prefix}");
             if !exclusions.contains(&cidr) {
@@ -2342,6 +2369,7 @@ mod tests {
                 {"type":"selector","tag":"proxy","outbounds":["node-0","node-1"],"default":"node-0","interrupt_exist_connections":false},
                 {"type":"hysteria2","tag":"node-0","server":"198.51.100.7","server_port":65535,"password":"x","tls":{"enabled":true,"server_name":"tls.example.test"}},
                 {"type":"vless","tag":"node-1","server":"node.example.test","server_port":443,"uuid":"00000000-0000-4000-8000-000000000000"},
+                {"type":"vless","tag":"node-2","server":"127.0.0.1","server_port":9,"uuid":"00000000-0000-4000-8000-000000000000"},
                 {"type":"direct","tag":"direct"}
             ],
             "route": {"rules":[]}

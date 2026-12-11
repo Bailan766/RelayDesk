@@ -234,10 +234,28 @@ fn tun_route_exclusions(config: &Value, prepared: &Value) -> Vec<String> {
     for proxies in proxy_lists {
         for proxy in proxies {
             if let Some(server) = proxy.get("server").and_then(Value::as_str) {
-                if let Some(cidr) = route_exclude_cidr(server) {
-                    // Only bare IP literals become host routes here; a
-                    // server field carrying a CIDR is not a valid server.
-                    if !server.contains('/') {
+                // Only bare, globally routable IP literals become host
+                // routes here; loopback/private servers are never captured
+                // by auto-route and excluding them breaks core startup.
+                let routable = server.parse::<std::net::IpAddr>().is_ok_and(|ip| match ip {
+                    std::net::IpAddr::V4(v4) => {
+                        !v4.is_loopback()
+                            && !v4.is_private()
+                            && !v4.is_link_local()
+                            && !v4.is_multicast()
+                            && !v4.is_unspecified()
+                            && !v4.is_broadcast()
+                    }
+                    std::net::IpAddr::V6(v6) => {
+                        !v6.is_loopback()
+                            && !v6.is_unique_local()
+                            && !v6.is_unicast_link_local()
+                            && !v6.is_multicast()
+                            && !v6.is_unspecified()
+                    }
+                });
+                if routable {
+                    if let Some(cidr) = route_exclude_cidr(server) {
                         push(cidr);
                     }
                 }
