@@ -181,6 +181,90 @@ pub fn normalize_tun_stack(value: &str) -> &'static str {
     }
 }
 
+/// Normalize an IP literal or CIDR into CIDR notation for TUN route exclusion.
+/// Returns None for hostnames and malformed values, which must never be
+/// copied into the generated TUN block.
+fn route_exclude_cidr(value: &str) -> Option<String> {
+    let value = value.trim();
+    if let Ok(ip) = value.parse::<std::net::IpAddr>() {
+        let prefix = if ip.is_ipv4() { 32 } else { 128 };
+        return Some(format!("{ip}/{prefix}"));
+    }
+    let (address, prefix) = value.split_once('/')?;
+    let ip = address.trim().parse::<std::net::IpAddr>().ok()?;
+    let prefix: u8 = prefix.trim().parse().ok()?;
+    let limit = if ip.is_ipv4() { 32 } else { 128 };
+    (prefix <= limit).then(|| format!("{ip}/{prefix}"))
+}
+
+/// Collect TUN route exclusions: the profile's own route-exclude-address
+/// entries plus every proxy server that is already an IP literal. Without
+/// this, auto-route can capture the core's own connection to the node
+/// server and loop it back into the TUN, which breaks nodes (notably
+/// Hysteria2/UDP and IP-literal servers) that work over system proxy.
+fn tun_route_exclusions(config: &Value, prepared: &Value) -> Vec<String> {
+    let mut exclusions: Vec<String> = Vec::new();
+    let mut push = |cidr: String| {
+        if !exclusions.contains(&cidr) {
+            exclusions.push(cidr);
+        }
+    };
+    if let Some(entries) = config
+        .get("tun")
+        .and_then(|tun| tun.get("route-exclude-address"))
+        .and_then(Value::as_array)
+    {
+        for entry in entries.iter().filter_map(Value::as_str) {
+            if let Some(cidr) = route_exclude_cidr(entry) {
+                push(cidr);
+            }
+        }
+    }
+    let mut proxy_lists: Vec<&Vec<Value>> = Vec::new();
+    if let Some(proxies) = prepared.get("proxies").and_then(Value::as_array) {
+        proxy_lists.push(proxies);
+    }
+    if let Some(providers) = prepared.get("proxy-providers").and_then(Value::as_object) {
+        for provider in providers.values() {
+            if let Some(proxies) = provider.get("payload").and_then(Value::as_array) {
+                proxy_lists.push(proxies);
+            }
+        }
+    }
+    for proxies in proxy_lists {
+        for proxy in proxies {
+            if let Some(server) = proxy.get("server").and_then(Value::as_str) {
+                // Only bare, globally routable IP literals become host
+                // routes here; loopback/private servers are never captured
+                // by auto-route and excluding them breaks core startup.
+                let routable = server.parse::<std::net::IpAddr>().is_ok_and(|ip| match ip {
+                    std::net::IpAddr::V4(v4) => {
+                        !v4.is_loopback()
+                            && !v4.is_private()
+                            && !v4.is_link_local()
+                            && !v4.is_multicast()
+                            && !v4.is_unspecified()
+                            && !v4.is_broadcast()
+                    }
+                    std::net::IpAddr::V6(v6) => {
+                        !v6.is_loopback()
+                            && !v6.is_unique_local()
+                            && !v6.is_unicast_link_local()
+                            && !v6.is_multicast()
+                            && !v6.is_unspecified()
+                    }
+                });
+                if routable {
+                    if let Some(cidr) = route_exclude_cidr(server) {
+                        push(cidr);
+                    }
+                }
+            }
+        }
+    }
+    exclusions
+}
+
 pub fn prepare_native_tun_with_lan(
     config: &Value,
     port: u16,
@@ -237,15 +321,29 @@ pub fn prepare_native_tun_with_options(
     }
     prepared["dns"] = Value::Object(dns);
 
+    // Keep a sane MTU: the core default (9000) can black-hole large
+    // handshakes (QUIC, post-quantum key shares) on paths that cannot
+    // carry jumbo frames. Respect a profile MTU within a safe range.
+    let profile_mtu = config
+        .get("tun")
+        .and_then(|tun| tun.get("mtu"))
+        .and_then(Value::as_u64)
+        .filter(|mtu| (576..=9000).contains(mtu))
+        .unwrap_or(1500);
     let mut tun = Map::from_iter([
         ("enable".into(), json!(true)),
         ("device".into(), json!(interface)),
         ("stack".into(), json!(normalize_tun_stack(tun_stack))),
+        ("mtu".into(), json!(profile_mtu)),
         ("auto-route".into(), json!(true)),
         ("strict-route".into(), json!(tun_strict_route)),
         ("auto-detect-interface".into(), json!(true)),
         ("dns-hijack".into(), json!(["any:53", "tcp://any:53"])),
     ]);
+    let exclusions = tun_route_exclusions(config, &prepared);
+    if !exclusions.is_empty() {
+        tun.insert("route-exclude-address".into(), json!(exclusions));
+    }
     if tun_ipv6 {
         tun.insert("inet6-address".into(), json!(["fdfe:dcba:9876::1/126"]));
     }
@@ -375,6 +473,45 @@ mod tests {
         .unwrap();
         assert_eq!(fallback["tun"]["stack"], "mixed");
         assert_eq!(fallback["tun"]["strict-route"], true);
+    }
+
+    #[test]
+    fn native_tun_excludes_node_server_ips_and_keeps_profile_mtu() {
+        let configured = json!({
+            "rules":["MATCH,PROXY"],
+            "tun":{"mtu":1400,"route-exclude-address":["203.0.113.0/24","not-a-cidr"]},
+            "proxies":[
+                {"name":"hy2","type":"hysteria2","server":"198.51.100.7","port":65535,"password":"x"},
+                {"name":"vless","type":"vless","server":"198.51.100.7","port":13805,"uuid":"00000000-0000-4000-8000-000000000000"},
+                {"name":"named","type":"trojan","server":"node.example.test","port":443,"password":"x"}
+            ]
+        });
+        let prepared = prepare_native_tun_with_lan(
+            &configured,
+            17070,
+            RoutingMode::Rule,
+            "RelayDesk-excl",
+            false,
+            false,
+        )
+        .unwrap();
+        assert_eq!(prepared["tun"]["mtu"], 1400);
+        assert_eq!(
+            prepared["tun"]["route-exclude-address"],
+            json!(["203.0.113.0/24", "198.51.100.7/32"])
+        );
+
+        let defaulted = prepare_native_tun_with_lan(
+            &json!({"rules":["MATCH,DIRECT"]}),
+            17070,
+            RoutingMode::Rule,
+            "RelayDesk-defmtu",
+            false,
+            false,
+        )
+        .unwrap();
+        assert_eq!(defaulted["tun"]["mtu"], 1500);
+        assert!(defaulted["tun"].get("route-exclude-address").is_none());
     }
 
     #[test]

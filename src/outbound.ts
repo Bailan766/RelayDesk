@@ -155,7 +155,7 @@ function uriFields(node: NodeProfile): Fields {
   switch (node.protocol) {
     case 'vless':
     case 'trojan':
-      if (q.get('encryption') && q.get('encryption') !== 'none') throw new Error('暂不支持此 VLESS 加密方式');
+      if (q.get('encryption') && q.get('encryption') !== 'none') throw new Error('节点模式暂不支持此 encryption 加密方式，请改用 Mihomo 原配置模式');
       return { ...(node.protocol === 'vless' ? { uuid: user, flow: optionalString(q.get('flow')),
         packet_encoding: optionalString(q.get('packetEncoding')) } : { password: auth }),
         tls: tls.enabled ? tls : undefined,
@@ -221,7 +221,7 @@ function clashFields(node: NodeProfile, value: Fields): Fields {
       udp_relay_mode: value['udp-relay-mode'], udp_over_stream: optionalBool(value['udp-over-stream']),
       zero_rtt_handshake: optionalBool(value['reduce-rtt']), heartbeat: interval !== undefined ? `${interval}ms` : undefined };
   }
-  if (value.encryption && value.encryption !== 'none') throw new Error('暂不支持此 VLESS 加密方式');
+  if (value.encryption && value.encryption !== 'none') throw new Error('节点模式暂不支持此 encryption 加密方式，请改用 Mihomo 原配置模式');
   const kind = optionalString(value.network) ?? 'tcp';
   const optionsKey = kind === 'ws' ? 'ws-opts' : kind === 'grpc' ? 'grpc-opts' : kind === 'httpupgrade' ? 'http-upgrade-opts' : undefined;
   const options = optionsKey && value[optionsKey] !== undefined ? object(value[optionsKey], '传输配置') : {};

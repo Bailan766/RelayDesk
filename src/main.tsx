@@ -1607,7 +1607,7 @@ function App() {
           <div className="brand-mark"><Cat size={18} /></div>
           <div>
             <strong>RelayDesk</strong>
-            <small>v1.8.0</small>
+            <small>v1.8.1</small>
           </div>
         </div>
         <nav>

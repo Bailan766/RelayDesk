@@ -825,6 +825,61 @@ fn validate_rule(
     }
 }
 
+/// Host routes for node servers that are IP literals. Without these,
+/// auto_route can capture the core's own connection to the node server
+/// and loop it back into the TUN, breaking nodes that work fine over
+/// the system proxy (notably UDP-based protocols such as Hysteria2).
+/// Only globally routable node servers need a TUN route exclusion.
+/// Loopback/private/link-local servers are never captured by auto-route,
+/// and excluding them (notably 127.0.0.1/32) breaks core startup/DNS
+/// hijack under strict_route.
+fn needs_route_exclusion(ip: std::net::IpAddr) -> bool {
+    match ip {
+        std::net::IpAddr::V4(v4) => {
+            !v4.is_loopback()
+                && !v4.is_private()
+                && !v4.is_link_local()
+                && !v4.is_multicast()
+                && !v4.is_unspecified()
+                && !v4.is_broadcast()
+        }
+        std::net::IpAddr::V6(v6) => {
+            !v6.is_loopback()
+                && !v6.is_unique_local()
+                && !v6.is_unicast_link_local()
+                && !v6.is_multicast()
+                && !v6.is_unspecified()
+        }
+    }
+}
+
+fn tun_route_exclusions(outbounds: &[Value], endpoints: &[Value]) -> Vec<String> {
+    let mut exclusions: Vec<String> = Vec::new();
+    let mut push_ip = |value: Option<&str>| {
+        if let Some(ip) = value
+            .and_then(|text| text.parse::<std::net::IpAddr>().ok())
+            .filter(|ip| needs_route_exclusion(*ip))
+        {
+            let prefix = if ip.is_ipv4() { 32 } else { 128 };
+            let cidr = format!("{ip}/{prefix}");
+            if !exclusions.contains(&cidr) {
+                exclusions.push(cidr);
+            }
+        }
+    };
+    for outbound in outbounds {
+        push_ip(outbound.get("server").and_then(Value::as_str));
+    }
+    for endpoint in endpoints {
+        if let Some(peers) = endpoint.get("peers").and_then(Value::as_array) {
+            for peer in peers {
+                push_ip(peer.get("address").and_then(Value::as_str));
+            }
+        }
+    }
+    exclusions
+}
+
 // The elevated worker constructs its own inbound, DNS and interface settings.
 fn tun_config(config: &Value, port: u16, interface_name: &str) -> Option<Value> {
     let root = checked_object(
@@ -916,11 +971,23 @@ fn tun_config(config: &Value, port: u16, interface_name: &str) -> Option<Value> 
     if !validated_rule_sets.is_empty() {
         route_out.insert("rule_set".into(), Value::Array(validated_rule_sets));
     }
+    // A conservative MTU avoids black-holing large handshakes (QUIC,
+    // post-quantum key shares) on paths that cannot carry the core's
+    // jumbo-frame default.
+    // No "stack" field: the bundled sing-box 1.15 no longer includes the
+    // with_gvisor build tag, so mixed/gvisor stacks fail core startup.
+    // Omitting it selects sing-tun's own TCP/IP stack. The stack setting
+    // in the UI therefore applies to Mihomo profile mode only.
+    let mut tun_inbound = json!({"type":"tun","tag":"tun","interface_name":interface_name,"address":["172.28.254.1/30","fdfe:dcba:9876::1/126"],"mtu":1500,"auto_route":true,"strict_route":true});
+    let exclusions = tun_route_exclusions(outbounds, endpoints);
+    if !exclusions.is_empty() {
+        tun_inbound["route_exclude_address"] = json!(exclusions);
+    }
     Some(json!({
         "log": {"level":"warn"},
         "inbounds": [
             {"type":"mixed","tag":"local","listen":"127.0.0.1","listen_port":port},
-            {"type":"tun","tag":"tun","interface_name":interface_name,"address":["172.28.254.1/30","fdfe:dcba:9876::1/126"],"auto_route":true,"strict_route":true}
+            tun_inbound
         ],
         "outbounds": outbounds,
         "endpoints": endpoints,
@@ -1545,9 +1612,12 @@ impl Session {
 
 #[cfg(test)]
 fn auxiliary_port(excluded: &[u16]) -> Result<u16, String> {
-    for _ in 0..16 {
-        let port = TcpListener::bind(("127.0.0.1", 0))
-            .and_then(|listener| listener.local_addr())
+    // Windows runners reserve large ephemeral ranges for UDP (Hyper-V), so
+    // a TCP-ephemeral port often cannot be bound over UDP. Probe with a
+    // UDP socket first and retry generously; the port must serve both.
+    for _ in 0..128 {
+        let port = UdpSocket::bind(("127.0.0.1", 0))
+            .and_then(|socket| socket.local_addr())
             .map_err(|_| "无法分配内部 TUN 端口")?
             .port();
         if port >= 1024 && !excluded.contains(&port) && ensure_port_available(port).is_ok() {
@@ -1943,9 +2013,6 @@ fn run_worker(args: &[String]) -> Result<(), String> {
             if !tun_ipv6 {
                 config["inbounds"][1]["address"] = json!(["172.28.254.1/30"]);
             }
-            config["inbounds"][1]
-                .as_object_mut()
-                .and_then(|inbound| inbound.remove("stack"));
             config["inbounds"][1]["strict_route"] = json!(tun_strict_route);
         }
         if allow_lan {
@@ -2289,8 +2356,33 @@ mod tests {
             Some(first.as_str())
         );
         assert!(generated["inbounds"][1].get("stack").is_none());
+        assert_eq!(generated["inbounds"][1]["mtu"], 1500);
+        // Hostname servers need no route exclusion.
+        assert!(generated["inbounds"][1]
+            .get("route_exclude_address")
+            .is_none());
         config["outbounds"][0]["tls"] = json!({"enabled":true,"certificate_path":"sensitive"});
         assert!(tun_config(&config, 17771, &second).is_none());
+    }
+
+    #[test]
+    fn tun_config_excludes_ip_literal_node_servers() {
+        let config = json!({
+            "outbounds": [
+                {"type":"selector","tag":"proxy","outbounds":["node-0","node-1","node-2"],"default":"node-0","interrupt_exist_connections":false},
+                {"type":"hysteria2","tag":"node-0","server":"198.51.100.7","server_port":65535,"password":"x","tls":{"enabled":true,"server_name":"tls.example.test"}},
+                {"type":"vless","tag":"node-1","server":"node.example.test","server_port":443,"uuid":"00000000-0000-4000-8000-000000000000"},
+                {"type":"vless","tag":"node-2","server":"127.0.0.1","server_port":9,"uuid":"00000000-0000-4000-8000-000000000000"},
+                {"type":"direct","tag":"direct"}
+            ],
+            "route": {"rules":[]}
+        });
+        let generated = tun_config(&config, 17771, "FixtureExcl").unwrap();
+        assert!(generated["inbounds"][1].get("stack").is_none());
+        assert_eq!(
+            generated["inbounds"][1]["route_exclude_address"],
+            json!(["198.51.100.7/32"])
+        );
     }
 
     #[test]
