@@ -423,7 +423,7 @@ export function SettingsPage({
         <div className="setting-item">
           <div className="setting-label">
             <strong>TUN 协议栈（Stack）</strong>
-            <small>若遇到特定防火墙或虚拟网卡冲突导致断流，建议切换为 gVisor 兼容栈（重连生效）</small>
+            <small>Mihomo 原配置模式生效；sing-box 节点模式使用内核自带协议栈。若遇到特定防火墙或虚拟网卡冲突导致断流，建议切换为 gVisor 兼容栈（重连生效）</small>
           </div>
           <select
             aria-label="TUN 协议栈"
