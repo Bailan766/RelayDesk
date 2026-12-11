@@ -18,11 +18,25 @@ const hostname = "media.relaydesk.test";
 const selector = "线路 选择";
 
 async function freePort() {
-  const socket = reserve().listen(0, "127.0.0.1");
-  await once(socket, "listening");
-  const port = (socket.address() as { port: number }).port;
-  await new Promise<void>(done => socket.close(() => done()));
-  return port;
+  // Windows runners reserve large ephemeral ranges for UDP (Hyper-V), so a
+  // TCP-ephemeral port may be unbindable over UDP; the mixed inbound needs
+  // both. Probe UDP first and verify TCP, retrying generously.
+  for (let attempt = 0; attempt < 128; attempt++) {
+    const udp = createSocket("udp4").bind(0, "127.0.0.1");
+    await once(udp, "listening");
+    const port = udp.address().port;
+    await new Promise<void>(done => udp.close(() => done()));
+    if (port < 1024) continue;
+    const tcp = reserve().listen(port, "127.0.0.1");
+    try {
+      await once(tcp, "listening");
+    } catch {
+      continue;
+    }
+    await new Promise<void>(done => tcp.close(() => done()));
+    return port;
+  }
+  throw new Error("no port available for both TCP and UDP");
 }
 
 async function verifyProfile(executable: string, pack = false) {
