@@ -2,6 +2,7 @@ import { useState } from "react";
 import { RefreshCw } from "lucide-react";
 import { connectionSupport } from "./config";
 import { formatBytes } from "./telemetry";
+import { summarizeUsage, usageStateClass } from "./subscriptionUsage";
 import {
   parseRefreshHours, refreshOptions, subscriptionHost,
   type RefreshHours, type Subscription, type SubscriptionRequest,
@@ -57,12 +58,11 @@ export function SubscriptionCard({ profile, pending, error, refreshable, origina
   const [confirmRemove, setConfirmRemove] = useState(false);
   const [copiedSource, setCopiedSource] = useState(false);
   const supported = profile.parsed.nodes.filter(node => !connectionSupport(node)).length;
-  const usage = profile.usage;
-  const used = usage?.upload != null && usage.download != null ? usage.upload + usage.download : null;
-  const quota = usage?.total && used != null ? Math.min(100, 100 * used / usage.total) : undefined;
-  const expires = usage?.expire ? new Date(usage.expire * 1000) : undefined;
-  const expiry = expires && Number.isFinite(expires.getTime()) ? expires.toLocaleDateString() : undefined;
-  const expired = expires && expires.getTime() <= Date.now();
+  const usage = summarizeUsage(profile.usage);
+  const quota = usage.percent ?? undefined;
+  const expiry = usage.expiresAt?.toLocaleDateString();
+  const expired = usage.state === "expired";
+  const usageClass = usageStateClass(usage.state);
 
   async function saveRequest() {
     if (!draft) return;
@@ -89,7 +89,10 @@ export function SubscriptionCard({ profile, pending, error, refreshable, origina
     </div>
     <div className="subscription-meta">
       {!!profile.parsed.nodes.length && <span>可连接 {supported} / {profile.parsed.nodes.length}</span>}
-      {expiry && <span className={expired ? "error" : undefined}>{expired ? "已过期" : "到期"} {expiry}</span>}
+      {expiry && <span className={expired ? "error" : usageClass || undefined}>
+        {expired ? "已过期" : "到期"} {expiry}
+        {!expired && usage.daysLeft != null && usage.daysLeft <= 7 ? `（剩 ${usage.daysLeft} 天）` : ""}
+      </span>}
       {profile.source && profile.refreshHours !== undefined &&
         <span>自动更新 · {refreshOptions.find(([hours]) => hours === profile.refreshHours)?.[1]}</span>}
     </div>
@@ -101,10 +104,16 @@ export function SubscriptionCard({ profile, pending, error, refreshable, origina
     </p>}
     {!profile.parsed.mihomo && !!profile.parsed.policySections?.length &&
       <p className="rule-hint">含 {profile.parsed.policySections.join(" / ")}</p>}
-    {quota !== undefined && <div className="subscription-quota">
+    {quota !== undefined && <div className={`subscription-quota ${usageClass}`}>
       <progress max={100} value={quota} aria-label="已用流量比例" />
-      <small>已用 {formatBytes(used)} / {formatBytes(usage?.total)} ({quota.toFixed(1)}%)</small>
+      <small>
+        已用 {formatBytes(usage.used)} / {formatBytes(usage.total)} ({quota.toFixed(1)}%)
+        {usage.remaining != null && ` · 剩余 ${formatBytes(usage.remaining)}`}
+      </small>
     </div>}
+    {usage.warnings.length > 0 && <p className={`subscription-usage-warning ${usageClass}`} role="status">
+      {usage.warnings.join("；")}，请及时续费或留意用量。
+    </p>}
     {error && <p className="error" role="status">更新失败，已保留原订阅。{error}</p>}
     {draft ? (
       <form className="subscription-request-form" onSubmit={event => {

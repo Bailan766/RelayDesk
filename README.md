@@ -1,6 +1,6 @@
 # RelayDesk
 
-RelayDesk 是一款 Windows 代理客户端，提供节点管理、订阅更新、系统代理、TUN（含免 UAC 后台服务）和本地代理端口，当前正式版本为 `v1.8.1`。
+RelayDesk 是一款 Windows 代理客户端，提供节点管理、订阅更新、系统代理、TUN（含免 UAC 后台服务）和本地代理端口，当前正式版本为 `v2.0.0`。
 
 - **作者**：Bailan233
 - **开源地址**：https://github.com/Bailan766/RelayDesk
@@ -27,6 +27,7 @@ RelayDesk 是一款 Windows 代理客户端，提供节点管理、订阅更新�
 - **Mihomo 原配置**：支持单核原生 Wintun TUN，保留并持久化覆写自定义 DNS / 附加规则 / YAML 深度合并字段、折叠策略组面板与组内测速、热重载应用更新与独立的失联自动换线开关。
 - **运行观测与诊断**：连接工作台链路与操作记录、实时流量图、活跃连接（明细/按进程聚合）搜索排序与一键加规则、DNS 查询对比与实时抓包观测面板、脱敏实时日志、网站连通性批量测试、Cloudflare 下载测速、出口 IP 归属地与服务解锁检测。
 - **桌面与系统集成**：Material Design 3 浅色/深色/跟随系统主题、Windows 开机自启、全局快捷键、网卡变更与休眠唤醒原生监听（`NotifyIpInterfaceChange` / `WM_POWERBROADCAST`）、加密配置备份（PBKDF2 + AES-256-GCM）、SHA-256 校验应用内静默升级。
+- **2.0 新增**：VLESS encryption（`mlkem768x25519plus`）/ XHTTP 节点在节点模式自动经 Mihomo 单节点运行；订阅流量/到期预警；TUN 一键自检（DNS/UDP/TCP/出口/回环/MTU）；断网保护 Kill Switch（默认关）；签名通道应用内自动更新；WebDAV 加密备份同步；节点延迟历史曲线；局域网共享二维码；Clash Verge / Mihomo Party / v2rayN 迁移导入预览。
 
 ## 开发与测试
 

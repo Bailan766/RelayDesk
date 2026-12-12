@@ -85,7 +85,20 @@ jobs:
           Copy-Item (Join-Path $env:RUNNER_TEMP 'geodata/geoip.metadb') build-resources/geoip.metadb
       - name: Test Windows data protection
         run: cargo test --manifest-path src-tauri/Cargo.toml --locked
-      - run: npm run tauri -- build --bundles nsis
+      - name: Build installer (signed updater artifacts on tags)
+        shell: pwsh
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        run: |
+          if (($env:GITHUB_REF -like 'refs/tags/v*') -and $env:TAURI_SIGNING_PRIVATE_KEY) {
+            # Base config keeps createUpdaterArtifacts off so PR/local builds
+            # need no key; only release tags produce signed updater artifacts.
+            npm run tauri -- build --bundles nsis --config '{"bundle":{"createUpdaterArtifacts":true}}'
+          } else {
+            npm run tauri -- build --bundles nsis
+          }
+          if ($LASTEXITCODE -ne 0) { throw "Tauri build failed: $LASTEXITCODE" }
       - name: Package proxy cores
         shell: pwsh
         run: |
@@ -96,6 +109,23 @@ jobs:
           Copy-Item THIRD_PARTY_NOTICES.md release/
           Compress-Archive -Path release/* -DestinationPath relaydesk-windows-x64-portable.zip
           Copy-Item src-tauri/target/release/bundle/nsis/*-setup.exe relaydesk-windows-x64-setup.exe
+          $sig = Get-ChildItem src-tauri/target/release/bundle/nsis/*-setup.exe.sig -ErrorAction SilentlyContinue | Select-Object -First 1
+          if ($sig) {
+            Copy-Item $sig.FullName relaydesk-windows-x64-setup.exe.sig
+            $version = $env:GITHUB_REF_NAME.TrimStart('v')
+            $manifest = [ordered]@{
+              version = $version
+              notes = (Get-Content RELEASE_NOTES.md -Raw)
+              pub_date = (Get-Date).ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ')
+              platforms = [ordered]@{
+                'windows-x86_64' = [ordered]@{
+                  signature = (Get-Content relaydesk-windows-x64-setup.exe.sig -Raw).Trim()
+                  url = "https://github.com/Bailan766/RelayDesk/releases/download/$env:GITHUB_REF_NAME/relaydesk-windows-x64-setup.exe"
+                }
+              }
+            }
+            $manifest | ConvertTo-Json -Depth 5 | Out-File latest.json -Encoding utf8
+          }
       - name: Smoke test installer
         shell: pwsh
         run: |
@@ -143,11 +173,14 @@ jobs:
           # The tag may have been created by publishing the release in the
           # GitHub UI; then upload assets to that release instead of
           # failing on `release create`.
+          $assets = @('relaydesk-windows-x64-setup.exe', 'relaydesk-windows-x64-portable.zip')
+          if (Test-Path 'relaydesk-windows-x64-setup.exe.sig') { $assets += 'relaydesk-windows-x64-setup.exe.sig' }
+          if (Test-Path 'latest.json') { $assets += 'latest.json' }
           & gh release view $env:GITHUB_REF_NAME *> $null
           if ($LASTEXITCODE -eq 0) {
-            & gh release upload $env:GITHUB_REF_NAME 'relaydesk-windows-x64-setup.exe' 'relaydesk-windows-x64-portable.zip' --clobber
+            & gh release upload $env:GITHUB_REF_NAME @assets --clobber
           } else {
-            $args = @('release', 'create', $env:GITHUB_REF_NAME, 'relaydesk-windows-x64-setup.exe', 'relaydesk-windows-x64-portable.zip', '--title', "RelayDesk $env:GITHUB_REF_NAME", '--notes-file', 'RELEASE_NOTES.md')
+            $args = @('release', 'create', $env:GITHUB_REF_NAME) + $assets + @('--title', "RelayDesk $env:GITHUB_REF_NAME", '--notes-file', 'RELEASE_NOTES.md')
             if ($env:GITHUB_REF_NAME -match '-') { $args += '--prerelease' }
             & gh @args
           }

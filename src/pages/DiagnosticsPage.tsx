@@ -23,6 +23,98 @@ type DnsProbeReport = {
   remoteDoh: DnsProbeBranch;
 };
 
+type SelfCheckItem = {
+  id: string;
+  status: "pass" | "warn" | "fail" | "skip";
+  title: string;
+  detail: string;
+  suggestion?: string | null;
+};
+
+type SelfCheckReport = {
+  overall: "pass" | "warn" | "fail";
+  summary: string;
+  mode: string;
+  core: string;
+  checks: SelfCheckItem[];
+};
+
+function selfCheckBadge(status: SelfCheckItem["status"]): { label: string; cls: string } {
+  switch (status) {
+    case "pass": return { label: "通过", cls: "tag is-good" };
+    case "warn": return { label: "注意", cls: "tag is-warn" };
+    case "fail": return { label: "故障", cls: "tag is-bad" };
+    default: return { label: "跳过", cls: "tag" };
+  }
+}
+
+function TunSelfCheckPanel({ running, recovering }: { running: boolean; recovering: boolean }) {
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const [report, setReport] = useState<SelfCheckReport>();
+
+  async function run() {
+    if (!isTauri() || busy) return;
+    setBusy(true);
+    setError("");
+    try {
+      setReport(await invoke<SelfCheckReport>("tun_self_check"));
+    } catch (e) {
+      setError(typeof e === "string" ? e : "TUN 自检失败");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <section className="panel" style={{ marginTop: 16 }}>
+      <div className="panel-head">
+        <h2>TUN 一键自检</h2>
+        <button
+          type="button"
+          className="mini-btn is-primary"
+          disabled={!isTauri() || busy || !running || recovering}
+          onClick={() => void run()}
+        >
+          {busy && <Loader2 size={12} className="spin" />}
+          {busy ? "自检中…" : "开始自检"}
+        </button>
+      </div>
+      <p className="rule-hint">
+        一次检查 DNS、UDP、代理与直连 TCP、出口 IP、节点服务器回环捕获与 MTU 黑洞，并给出人话结论和处理建议。建议在 TUN 模式连接后运行，约需数秒。
+      </p>
+      {!running && <p className="empty">先连接代理（建议 TUN 模式），再运行自检。</p>}
+      {error && <p className="error" role="alert">{error}</p>}
+      {report && (
+        <div style={{ display: "grid", gap: 10 }}>
+          <div className="notice" role="status">
+            {report.summary}（{report.core} · {report.mode} 模式）
+          </div>
+          {report.checks.map(check => {
+            const badge = selfCheckBadge(check.status);
+            return (
+              <div key={check.id} className="env-row" style={{ alignItems: "flex-start" }}>
+                <span>
+                  <strong>{check.title}</strong>
+                  <br />
+                  <small>{check.detail}</small>
+                  {check.suggestion && (
+                    <>
+                      <br />
+                      <small>建议：{check.suggestion}</small>
+                    </>
+                  )}
+                </span>
+                <span className={badge.cls}>{badge.label}</span>
+              </div>
+            );
+          })}
+        </div>
+      )}
+    </section>
+  );
+}
+
 type DnsLogEntry = {
   id: number;
   timestamp: number;
@@ -310,6 +402,7 @@ export function DiagnosticsPage({
           <>
             <DownloadCheck key={diagnosticsVersion} port={running && !recovering ? port : undefined} disabled={busy} />
             <WebsiteChecks key={`site-${diagnosticsVersion}`} port={running && !recovering ? port : undefined} disabled={busy} />
+            <TunSelfCheckPanel running={running} recovering={recovering} />
             <section className="panel" style={{ marginTop: 16 }}>
               <div className="panel-head">
                 <h2>本机直连诊断</h2>

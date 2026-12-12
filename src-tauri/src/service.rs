@@ -14,7 +14,7 @@ use std::{
     path::{Path, PathBuf},
     ptr,
     sync::{
-        atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering},
+        atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering},
         Arc, Mutex, OnceLock,
     },
     thread,
@@ -66,6 +66,52 @@ static STOP_REQUESTED: AtomicBool = AtomicBool::new(false);
 static STATUS_HANDLE: AtomicUsize = AtomicUsize::new(0);
 static ACTIVE_SESSIONS: AtomicU32 = AtomicU32::new(0);
 static TUN_MUTEX: OnceLock<Mutex<()>> = OnceLock::new();
+/// Kill switch rules installed by the service after an unexpected core exit.
+/// Released on the next session Ready, on graceful stop, or automatically
+/// after a bounded grace period so a crashed GUI can never leave the
+/// machine permanently offline. See docs/NETWORK_SAFETY.md.
+static KILL_SWITCH_ENGAGED: AtomicBool = AtomicBool::new(false);
+static KILL_SWITCH_GENERATION: AtomicU64 = AtomicU64::new(0);
+const KILL_SWITCH_GRACE: Duration = Duration::from_secs(180);
+
+fn service_release_kill_switch() {
+    if KILL_SWITCH_ENGAGED.swap(false, Ordering::AcqRel) {
+        KILL_SWITCH_GENERATION.fetch_add(1, Ordering::AcqRel);
+        let _ = crate::netguard::release_firewall();
+        crate::logs::append("service", "warn", "断网保护已解除（服务）");
+    }
+}
+
+fn service_engage_kill_switch(settings: &CoreSettings) {
+    let endpoints = crate::netguard::node_server_endpoints(&settings.config);
+    let excluded = crate::netguard::resolve_server_ips(&endpoints);
+    match crate::netguard::engage_firewall(&excluded) {
+        Ok(()) => {
+            KILL_SWITCH_ENGAGED.store(true, Ordering::Release);
+            let generation = KILL_SWITCH_GENERATION.fetch_add(1, Ordering::AcqRel) + 1;
+            crate::logs::append(
+                "service",
+                "warn",
+                "断网保护已生效（服务）：内核意外退出，已阻断直连流量",
+            );
+            thread::spawn(move || {
+                thread::sleep(KILL_SWITCH_GRACE);
+                if KILL_SWITCH_ENGAGED.load(Ordering::Acquire)
+                    && KILL_SWITCH_GENERATION.load(Ordering::Acquire) == generation
+                {
+                    service_release_kill_switch();
+                }
+            });
+        }
+        Err(error) => {
+            crate::logs::append(
+                "service",
+                "error",
+                &format!("断网保护未能生效（服务）：{error}"),
+            );
+        }
+    }
+}
 
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -891,6 +937,7 @@ fn handle_pipe_client(mut pipe: File) {
                     return;
                 }
             };
+            let kill_switch = options.kill_switch;
             let mut session = match Session::start_using_with_options(
                 settings.clone(),
                 port,
@@ -924,6 +971,9 @@ fn handle_pipe_client(mut pipe: File) {
                 let _ = session.stop();
                 return;
             }
+            // A fresh healthy session supersedes any kill switch left by a
+            // previous core crash.
+            service_release_kill_switch();
             let raw = reader_pipe.as_raw_handle() as HANDLE;
             let mut last_recovering = session.recovering_tun();
             let mut last_generation = session.generation();
@@ -1033,7 +1083,14 @@ fn handle_pipe_client(mut pipe: File) {
                 }
                 thread::sleep(Duration::from_millis(50));
             }
+            let unexpected_death =
+                !graceful_stop && !STOP_REQUESTED.load(Ordering::Acquire) && !session.running();
             let _ = session.stop();
+            if graceful_stop {
+                service_release_kill_switch();
+            } else if unexpected_death && kill_switch {
+                service_engage_kill_switch(&settings);
+            }
             let _ = send_line(&mut pipe, &PipeEvent::Stopped);
         }
         _ => {
@@ -1076,6 +1133,7 @@ unsafe extern "system" fn service_main(_argc: DWORD, _argv: *mut *mut u16) {
         }
     }
 
+    service_release_kill_switch();
     let deadline = Instant::now() + Duration::from_secs(6);
     while ACTIVE_SESSIONS.load(Ordering::Acquire) > 0 && Instant::now() < deadline {
         thread::sleep(Duration::from_millis(50));

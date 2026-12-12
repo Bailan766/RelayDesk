@@ -3,10 +3,12 @@ import { useEffect, useRef, useState } from "react";
 import { Globe2, LayoutGrid, LayoutList, Loader2, Search, Star, Zap } from "lucide-react";
 import { MihomoGroups } from "../MihomoGroups";
 import type { NodeProfile } from "../subscription";
-import type { LatencyRecord, RoutingMode, Subscription } from "../workspace";
+import type { LatencyHistory, LatencyRecord, RoutingMode, Subscription } from "../workspace";
+import { latencyStats, sparklineSegments } from "../latencyHistory";
 import { latencyClass, nodeRegion, routingModes } from "../utils/nodes";
 
 export function NodesPage({
+  latencyHistory,
   running,
   busy,
   recovering,
@@ -62,6 +64,7 @@ export function NodesPage({
   onShowDetail,
   onToggleFavorite,
 }: {
+  latencyHistory: LatencyHistory;
   running: boolean;
   busy: boolean;
   recovering: boolean;
@@ -483,6 +486,7 @@ export function NodesPage({
                 <div><dt>记录时间</dt><dd>{probe(inspected)?.testedAt ? new Date(probe(inspected)!.testedAt!).toLocaleString() : '—'}</dd></div>
                 <div><dt>兼容状态</dt><dd>{unavailableNodes.get(inspected.id) || '可以生成内核配置'}</dd></div>
               </dl>
+              <LatencyHistoryChart samples={latencyHistory[inspected.id]} />
               <div className="inspector-actions">
                 <button className="mini-btn is-primary" type="button" disabled={busy || recovering || (isSelected(inspected) && running) || !!unavailableNodes.get(inspected.id) || !isTauri()} onClick={() => onConnectNode(inspected)}>{isSelected(inspected) && running ? '使用中' : running ? '切换到此线路' : '连接此线路'}</button>
                 <button className="mini-btn" type="button" disabled={testing || !isTauri() || !!unavailableNodes.get(inspected.id)} onClick={() => onTestNodes([inspected])}>测延迟</button>
@@ -497,5 +501,36 @@ export function NodesPage({
         )}
       </div>
     </section>
+  );
+}
+
+function LatencyHistoryChart({ samples }: { samples?: { at: number; ms: number | null }[] }) {
+  const stats = latencyStats(samples);
+  if (!stats.total) {
+    return <p className="rule-hint">暂无延迟历史，测速后这里会显示最近 {50} 次记录的曲线与成功率。</p>;
+  }
+  const segments = sparklineSegments(samples, 260, 56, 4);
+  return (
+    <div className="latency-history" aria-label="延迟历史">
+      <div style={{ display: "flex", justifyContent: "space-between", fontSize: 12 }}>
+        <strong>延迟历史（{stats.total} 次）</strong>
+        <span>
+          成功率 {stats.successRate != null ? `${Math.round(stats.successRate * 100)}%` : "—"}
+          {stats.averageMs != null ? ` · 平均 ${stats.averageMs} ms` : ""}
+          {stats.minMs != null ? ` · 最快 ${stats.minMs} ms` : ""}
+        </span>
+      </div>
+      {segments.length ? (
+        <svg viewBox="0 0 260 56" width="100%" height="56" role="img"
+          aria-label={`延迟曲线，平均 ${stats.averageMs ?? "—"} 毫秒，成功率 ${stats.successRate != null ? Math.round(stats.successRate * 100) : "—"}%`}>
+          {segments.map((points, index) => (
+            <polyline key={index} points={points} fill="none" stroke="currentColor" strokeWidth="1.6"
+              strokeLinejoin="round" strokeLinecap="round" />
+          ))}
+        </svg>
+      ) : (
+        <p className="rule-hint">最近 {stats.total} 次探测均未成功。</p>
+      )}
+    </div>
   );
 }

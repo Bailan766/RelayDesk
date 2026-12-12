@@ -1,8 +1,28 @@
-# RelayDesk 1.8.1
+# RelayDesk 2.0.0
 
-RelayDesk 1.8.1 修复 TUN 模式下部分节点无法连接的问题（系统代理正常、开启 TUN 后超时）：
+RelayDesk 2.0 是一次大版本：补齐主流代理客户端的功能矩阵，并包含 TUN 连接修复。
 
-- **TUN 路由排除节点服务器**：生成 TUN 配置时，自动把 IP 字面量的节点服务器加入路由排除（Mihomo 的 `route-exclude-address` / sing-box 的 `route_exclude_address`），避免 TUN 的自动路由把内核自己连节点服务器的流量捕获回虚拟网卡形成回环；Hysteria2 等 UDP 协议和 IP 直连节点受影响最明显。Mihomo 原配置里已有的合法排除项会被保留合并。
-- **TUN MTU**：默认 MTU 改为 1500（Mihomo 原配置在合理范围内设置的 MTU 会被保留），避免内核 9000 巨帧默认值在不支持的链路上黑洞 QUIC、后量子密钥交换等大握手包。
-- **TUN 协议栈说明**：设置页的协议栈选项仅对 Mihomo 原配置模式生效（随包 sing-box 1.15 已移除 gVisor 栈，节点模式使用内核自带协议栈），界面文案已注明，避免误以为切换无效。
-- **VLESS encryption 提示**：节点模式遇到 `mlkem768x25519plus` 等 encryption 节点时，明确提示改用 Mihomo 原配置模式（Mihomo 内核支持该加密层）。
+## 协议兼容
+
+- **VLESS encryption / XHTTP 节点模式直连**：带 `mlkem768x25519plus` 等 encryption 或 XHTTP 传输的 VLESS 节点，节点模式下自动经 Mihomo 内核以单节点配置运行（复用同一会话/TUN 机制与自定义分流规则），不再需要手动切换到 Mihomo 原配置模式。非法参数会在连接前明确报错，不会把垃圾参数传给内核。
+- **订阅流量与到期预警**：订阅卡片显示剩余流量与剩余天数，流量用至 80%/90% 或临近到期（7 天/3 天）时分级变色提醒。
+
+## TUN 修复与网络安全
+
+- **TUN 路由排除节点服务器**：自动把 IP 字面量的节点服务器加入 TUN 路由排除（Mihomo `route-exclude-address` / sing-box `route_exclude_address`），避免内核连节点服务器的流量被 TUN 捕获回环；Hysteria2 等 UDP 协议和 IP 直连节点受影响最明显。原配置已有的合法排除项会被保留合并。
+- **TUN MTU 默认 1500**（原配置合理范围内的 MTU 保留），避免 9000 巨帧默认值黑洞 QUIC、后量子密钥交换等大握手包。
+- **TUN 一键自检**：诊断页一键检查 DNS、UDP、TCP、出口 IP、节点流量回环与 MTU 黑洞，逐项给出通过/注意/故障结论与具体修复建议。
+- **断网保护 Kill Switch**（设置中开启，默认关）：内核意外退出时用 Windows 防火墙阻断公网直连（保留局域网与节点服务器通道），恢复健康、主动断开或退出时自动解除；服务模式带 180 秒宽限期自动解除，不会永久断网。
+
+## 客户端体验
+
+- **应用内自动更新**：签名通道（GitHub Releases `latest.json`，验签后静默安装并重启），启动静默检查 + 设置页手动检查；无签名清单时自动回退原有 SHA-256 校验通道。
+- **WebDAV 备份同步**：加密备份可同步到坚果云/Nextcloud 等 WebDAV 服务，云端只存密文，密码经 DPAPI 保存在本机、不进入备份文件。
+- **节点延迟历史**：每节点保留最近测速样本，节点详情显示历史曲线与平均/最快/成功率。
+- **局域网共享二维码**：开启 Allow LAN 后，设置页显示代理地址与二维码，手机扫码即可填入。
+- **迁移导入**：导入弹窗可识别 Clash Verge Rev / Mihomo Party YAML、v2rayN 分享链接与 Base64 订阅、sing-box JSON，并预览节点数、协议分布与未导入警告。
+
+## 说明
+
+- 设置页 TUN 协议栈选项仅对 Mihomo 原配置模式生效（随包 sing-box 1.15 已移除 gVisor 栈，节点模式使用内核自带协议栈）。
+- 安装包尚未进行 Authenticode 签名；应用内更新使用独立的更新签名通道。
