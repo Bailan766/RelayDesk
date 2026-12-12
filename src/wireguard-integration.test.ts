@@ -37,10 +37,25 @@ async function relayTraffic(peerHost: string, app?: string) {
   await once(udp, 'listening');
   const wireguardPort = udp.address().port;
   await new Promise<void>(done => udp.close(done));
-  const reserved = tcpServer().listen(0, '127.0.0.1');
-  await once(reserved, 'listening');
-  const mixedPort = (reserved.address() as { port: number }).port;
-  await new Promise<void>(done => reserved.close(() => done()));
+  // Windows runners reserve large ephemeral ranges for UDP (Hyper-V); the
+  // mixed inbound needs a port bindable over both TCP and UDP.
+  let mixedPort = 0;
+  for (let attempt = 0; attempt < 128 && !mixedPort; attempt++) {
+    const probe = createSocket('udp4').bind(0, '127.0.0.1');
+    await once(probe, 'listening');
+    const candidate = probe.address().port;
+    await new Promise<void>(done => probe.close(done));
+    if (candidate < 1024) continue;
+    const reserved = tcpServer().listen(candidate, '127.0.0.1');
+    try {
+      await once(reserved, 'listening');
+    } catch {
+      continue;
+    }
+    await new Promise<void>(done => reserved.close(() => done()));
+    mixedPort = candidate;
+  }
+  if (!mixedPort) throw new Error('no port available for both TCP and UDP');
 
   const endpoint = httpServer((_, response) => response.end('wireguard-fixture')).listen(0, '127.0.0.1');
   await once(endpoint, 'listening');
