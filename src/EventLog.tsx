@@ -1,6 +1,7 @@
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import { useEffect, useMemo, useState } from "react";
 import { FolderOpen, Pause, Play, Search, Trash2 } from "lucide-react";
+import { realityHintForLog } from "./realityHint";
 
 type Event = {
   sequence: number;
@@ -18,6 +19,15 @@ export function EventLog() {
   const [paused, setPaused] = useState(false);
   const [error, setError] = useState("");
   const [clipboard, setClipboard] = useState("");
+
+  // 最近一条 Reality 校验失败的明确提示：内核过旧时给升级引导，达标时提示查节点参数。
+  const realityHint = useMemo(() => {
+    for (let i = items.length - 1; i >= 0; i -= 1) {
+      const hint = realityHintForLog(items[i].message);
+      if (hint) return hint;
+    }
+    return null;
+  }, [items]);
 
   const visible = useMemo(() => {
     const q = query.trim().toLowerCase();
@@ -99,6 +109,7 @@ export function EventLog() {
       </div>
     </div>
     {error && <p className="notice is-warn" role="status">{error}</p>}
+    {realityHint && <p className={`notice ${realityHint.level === "old" ? "is-error" : "is-warn"}`} role="alert">{realityHint.text}</p>}
     {visible.length ? <ul className="event-list">
       {visible.map(item => <li key={item.sequence} className={`event event-${item.level}`}>
         <time dateTime={new Date(item.timestamp * 1000).toISOString()}>{new Date(item.timestamp * 1000).toLocaleTimeString()}</time>
