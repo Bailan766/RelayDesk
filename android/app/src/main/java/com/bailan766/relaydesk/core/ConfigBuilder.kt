@@ -12,14 +12,15 @@ import org.json.JSONObject
  */
 object ConfigBuilder {
 
-    fun buildConfig(input: String): String {
+    fun buildConfig(input: String, selectedTag: String? = null, strictRoute: Boolean = true): String {
         val outbounds = parseOutbounds(input)
         require(outbounds.isNotEmpty()) { "没有识别到节点" }
         val tags = outbounds.map { it.getString("tag") }
         val all = JSONArray()
         all.put(JSONObject().apply {
             put("type", "selector"); put("tag", "proxy")
-            put("outbounds", JSONArray(tags)); put("default", tags.first())
+            put("outbounds", JSONArray(tags))
+            put("default", if (selectedTag in tags) selectedTag else tags.first())
         })
         outbounds.forEach { all.put(it) }
         all.put(JSONObject().apply { put("type", "direct"); put("tag", "direct") })
@@ -46,7 +47,7 @@ object ConfigBuilder {
                     put("address", JSONArray(listOf("172.19.0.1/30", "fdfe:dcba:9876::1/126")))
                     put("mtu", 9000)
                     put("auto_route", true)
-                    put("strict_route", true)
+                    put("strict_route", strictRoute)
                     put("stack", "mixed")
                 })
             })

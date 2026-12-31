@@ -54,7 +54,12 @@ class RelayVpnService : VpnService(), CommandServerHandler {
         }
         thread(name = "relaydesk-core") {
             try {
-                val config = ConfigBuilder.buildConfig(input)
+                val prefs = getSharedPreferences(PREFS, MODE_PRIVATE)
+                val config = ConfigBuilder.buildConfig(
+                    input,
+                    prefs.getString(KEY_SELECTED, null),
+                    prefs.getBoolean(KEY_STRICT, true),
+                )
                 Libbox.checkConfig(config)
                 ensureSetup()
                 val server = commandServer ?: Libbox.newCommandServer(this, RelayPlatform(this)).also {
@@ -89,7 +94,7 @@ class RelayVpnService : VpnService(), CommandServerHandler {
                 logMaxLines = 3000
                 debug = false
                 appVersion = "2"
-                appMarketingVersion = "0.2.0"
+                appMarketingVersion = "0.3.0"
             })
             setupDone = true
         }
@@ -209,6 +214,8 @@ class RelayVpnService : VpnService(), CommandServerHandler {
         const val EXTRA_STATE = "state"
         const val PREFS = "relaydesk"
         const val KEY_INPUT = "node_input"
+        const val KEY_SELECTED = "selected_node"
+        const val KEY_STRICT = "strict_route"
         @Volatile var running: Boolean = false
         private val setupLock = Any()
         @Volatile private var setupDone = false
