@@ -5,6 +5,7 @@ import {
   serializeWorkspace, subscriptionRefreshDue, type Subscription, type SubscriptionDownload,
   type SubscriptionRequest, type Workspace,
 } from "./workspace";
+import { createOptimisticCommitter, type OptimisticCommitter } from "./optimisticCommit";
 
 function errorMessage(error: unknown, fallback: string): string {
   return typeof error === "string" ? error : error instanceof Error ? error.message : fallback;
@@ -23,7 +24,17 @@ export function useWorkspace() {
   const canWrite = useRef(!isTauri());
   const [ready, setReady] = useState(canWrite.current);
   const [storageError, setStorageError] = useState("");
-  const saves = useRef<Promise<void>>(Promise.resolve());
+  const committer = useRef<OptimisticCommitter<Workspace>>();
+  if (!committer.current) {
+    committer.current = createOptimisticCommitter<Workspace>({
+      initial: emptyWorkspace,
+      canWrite: () => canWrite.current,
+      persist: async value => {
+        if (isTauri()) await invoke("save_subscription", { data: serializeWorkspace(value) });
+      },
+      onChange: value => { current.current = value; setWorkspace(value); },
+    });
+  }
   const [refreshStatus, setRefreshStatus] = useState<Record<string, RefreshStatus>>({});
   const refreshes = useRef(new Map<string, Promise<void>>());
   const lastAttempt = useRef(new Map<string, number>());
@@ -41,6 +52,7 @@ export function useWorkspace() {
       if (cancelled) return;
       const value = raw ? deserializeWorkspace(raw) : emptyWorkspace;
       current.current = value;
+      committer.current?.setCurrent(value);
       canWrite.current = true;
       setWorkspace(value);
       setReady(true);
@@ -50,19 +62,11 @@ export function useWorkspace() {
     return () => { cancelled = true; };
   }, []);
 
-  const commit = useCallback((edit: (previous: Workspace) => Workspace) => {
-    const save = saves.current.catch(() => {}).then(async () => {
-      if (!canWrite.current) throw new Error("本地工作区尚未加载");
-      const previous = current.current;
-      const next = edit(previous);
-      if (next === previous) return;
-      if (isTauri()) await invoke("save_subscription", { data: serializeWorkspace(next) });
-      current.current = next;
-      setWorkspace(next);
-    });
-    saves.current = save;
-    return save;
-  }, []);
+  // #22: optimistic — UI updates on click, persist follows, failure rolls back.
+  const commit = useCallback(
+    (edit: (previous: Workspace) => Workspace) => committer.current!.commit(edit),
+    [],
+  );
 
   const refresh = useCallback((id: string): Promise<void> => {
     const pending = refreshes.current.get(id);

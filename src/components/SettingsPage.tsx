@@ -346,6 +346,11 @@ export function SettingsPage({
     <div className="settings-grid">
       {feedback && <div className="notice" role="status">{feedback}</div>}
       {error && <div className="notice is-error" role="alert">{error}</div>}
+      {running && (
+        <div className="notice" role="status">
+          代理运行中：Allow LAN、固定端口、绕过列表、TUN IPv6/协议栈/严格路由等带锁设置需先断开连接再修改，其余设置可直接改、重连后生效。
+        </div>
+      )}
 
       <section className="panel">
         <div className="panel-head"><h2>外观与启动</h2></div>
