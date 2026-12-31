@@ -1,0 +1,7 @@
+# sing-box 内核版本。桌面版随包 1.15.0-alpha.14（预览），安卓继承稳定线。
+# 上游稳定版 1.14.12；预编译 AAR 目前取社区镜像 singbox-android/libbox 1.14.10，
+# 正式发布前应改 scripts/build-libbox.sh 从 SagerNet 源码自建并更新 sha256。
+LIBBOX_VERSION=1.14.10
+LIBBOX_URL=https://github.com/singbox-android/libbox/releases/download/1.14.10/libbox.aar
+LIBBOX_SHA256=31151e3600f6a5844d50cde7b8e5c0b45a45aa0cb4592532898f23f76b0b2326
+SINGBOX_SOURCE_TAG=v1.14.12
