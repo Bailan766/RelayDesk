@@ -421,13 +421,24 @@ fn validate_transport(value: &Value) -> Option<()> {
         ],
         "grpc" => &["type", "service_name"],
         "httpupgrade" => &["type", "host", "path"],
+        "http" => &["type", "host", "path", "method", "headers"],
+        "quic" => &["type"],
         _ => return None,
     };
     checked_object(value, allowed)?
         .iter()
         .all(|(key, value)| match key.as_str() {
-            "headers" => checked_object(value, &["Host"])
-                .is_some_and(|headers| headers.values().all(Value::is_string)),
+            "headers" => value.as_object().is_some_and(|headers| {
+                headers.len() <= 32
+                    && headers.iter().all(|(name, item)| {
+                        !name.is_empty()
+                            && name.len() <= 128
+                            && item.as_str().is_some_and(|text| {
+                                text.len() <= 4096 && !text.contains(['\r', '\n'])
+                            })
+                    })
+            }),
+            "host" => string_list(value),
             "max_early_data" => value.is_u64(),
             _ => value.is_string(),
         })
@@ -476,6 +487,8 @@ fn validate_node(node: &Value, tag: &str) -> Option<()> {
             "heartbeat",
             "tls",
         ],
+        "socks" => &["version", "username", "password"],
+        "http" => &["username", "password", "path", "headers", "tls"],
         _ => return None,
     };
     if node.get("tag")?.as_str()? != tag || node.get("server")?.as_str()?.is_empty() {
@@ -519,6 +532,17 @@ fn validate_node(node: &Value, tag: &str) -> Option<()> {
                         .get("password")
                         .and_then(Value::as_str)
                         .is_some_and(|password| !password.is_empty())
+            }),
+            "version" => matches!(value.as_str(), Some("4" | "4a" | "5")),
+            "headers" => value.as_object().is_some_and(|headers| {
+                headers.len() <= 32
+                    && headers.iter().all(|(name, item)| {
+                        !name.is_empty()
+                            && name.len() <= 128
+                            && item.as_str().is_some_and(|text| {
+                                text.len() <= 4096 && !text.contains(['\r', '\n'])
+                            })
+                    })
             }),
             _ => value.is_string(),
         };

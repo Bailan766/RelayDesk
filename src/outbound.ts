@@ -105,6 +105,16 @@ function transport(kind: string, options: Fields = {}): Fields | undefined {
           early_data_header_name: optionalString(options.early_data_header_name) } : { host }) };
     }
     case 'grpc': return { type: 'grpc', service_name: optionalString(options.service_name) ?? '' };
+    case 'h2':
+    case 'http': {
+      const headers = options.headers == null ? undefined : object(options.headers, '传输头');
+      const host = options.host ?? headers?.Host ?? headers?.host;
+      return { type: 'http', host: host == null ? undefined : strings(host, 'H2 Host'),
+        path: optionalString(options.path) ?? '/',
+        method: optionalString(options.method),
+        headers: headers && Object.keys(headers).length ? headers : undefined };
+    }
+    case 'quic': return { type: 'quic' };
     default: throw new Error('此节点的传输方式暂不支持');
   }
 }
@@ -189,9 +199,9 @@ function clashFields(node: NodeProfile, value: Fields): Fields {
   const protocol = node.protocol;
   if (!protocolFields[protocol]) throw new Error('此节点类型尚不支持连接');
   const connectionKeys: Record<string, string> = {
-    vless: 'uuid flow packet-encoding encryption network ws-opts grpc-opts http-upgrade-opts',
-    vmess: 'uuid alterId cipher packet-encoding network ws-opts grpc-opts http-upgrade-opts',
-    trojan: 'password network ws-opts grpc-opts http-upgrade-opts',
+    vless: 'uuid flow packet-encoding encryption network ws-opts grpc-opts http-upgrade-opts h2-opts http-opts',
+    vmess: 'uuid alterId cipher packet-encoding network ws-opts grpc-opts http-upgrade-opts h2-opts http-opts',
+    trojan: 'password network ws-opts grpc-opts http-upgrade-opts h2-opts http-opts',
     shadowsocks: 'cipher password plugin plugin-opts udp-over-tcp',
     hysteria2: 'password ports hop-interval up down obfs obfs-password',
     tuic: 'uuid password congestion-controller udp-relay-mode reduce-rtt heartbeat-interval udp-over-stream',
@@ -243,9 +253,9 @@ function clashFields(node: NodeProfile, value: Fields): Fields {
   }
   if (value.encryption && value.encryption !== 'none') throw new Error('节点模式暂不支持此 encryption 加密方式，请改用 Mihomo 原配置模式');
   const kind = optionalString(value.network) ?? 'tcp';
-  const optionsKey = kind === 'ws' ? 'ws-opts' : kind === 'grpc' ? 'grpc-opts' : kind === 'httpupgrade' ? 'http-upgrade-opts' : undefined;
+  const optionsKey = kind === 'ws' ? 'ws-opts' : kind === 'grpc' ? 'grpc-opts' : kind === 'httpupgrade' ? 'http-upgrade-opts' : kind === 'h2' ? 'h2-opts' : kind === 'http' ? 'http-opts' : undefined;
   const options = optionsKey && value[optionsKey] !== undefined ? object(value[optionsKey], '传输配置') : {};
-  fieldsOnly(options, kind === 'grpc' ? 'grpc-service-name' : 'path headers max-early-data early-data-header-name', '传输配置');
+  fieldsOnly(options, kind === 'grpc' ? 'grpc-service-name' : kind === 'h2' || kind === 'http' ? 'host path method headers' : 'path headers max-early-data early-data-header-name', '传输配置');
   return { tls: tls.enabled ? tls : undefined, network,
     ...(protocol === 'trojan' ? { password: value.password } : { uuid: value.uuid, packet_encoding: value['packet-encoding'] }),
     ...(protocol === 'vless' ? { flow: value.flow } : protocol === 'vmess'
@@ -303,6 +313,8 @@ function validate(value: Fields, protocol: string) {
     const item = object(value.transport, '传输');
     const kind = requiredString(item.type, '传输方式');
     fieldsOnly(item, kind === 'grpc' ? 'type service_name' : kind === 'httpupgrade' ? 'type host path'
+      : kind === 'http' || kind === 'h2' ? 'type host path method headers'
+      : kind === 'quic' ? 'type'
       : 'type path headers max_early_data early_data_header_name', '传输');
     value.transport = transport(kind, item);
   }

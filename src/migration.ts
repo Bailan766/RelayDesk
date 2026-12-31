@@ -24,7 +24,7 @@ export type MigrationPreview = {
   error?: string;
 };
 
-const shareLinkPattern = /^(vless|vmess|trojan|ss|shadowsocks|hysteria2|hy2|tuic|wireguard):\/\//im;
+const shareLinkPattern = /^(vless|vmess|trojan|ss|shadowsocks|hysteria2|hy2|tuic|wireguard|socks|socks5|http|https):\/\//im;
 const clashMarkers = /^[ \t]*(proxies|proxy-groups|proxy-providers|rule-providers|mixed-port|external-controller|tun)[ \t]*:/m;
 
 function protocolCounts(nodes: { protocol: string }[]): [string, number][] {
