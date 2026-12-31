@@ -8,6 +8,8 @@ const protocolFields: Record<string, string> = {
   shadowsocks: 'method password plugin plugin_opts udp_over_tcp',
   hysteria2: 'password server_ports hop_interval up_mbps down_mbps obfs tls',
   tuic: 'uuid password congestion_control udp_relay_mode udp_over_stream zero_rtt_handshake heartbeat tls',
+  socks: 'version username password',
+  http: 'username password path headers tls',
 };
 
 function object(value: unknown, field: string): Fields {
@@ -173,6 +175,12 @@ function uriFields(node: NodeProfile): Fields {
       return { uuid: user, password: secret, tls, congestion_control: optionalString(q.get('congestion_control') ?? q.get('congestion-control')),
         udp_relay_mode: optionalString(q.get('udp_relay_mode') ?? q.get('udp-relay-mode')),
         zero_rtt_handshake: q.has('zero_rtt_handshake') ? truthy(q.get('zero_rtt_handshake')) : undefined };
+    case 'socks':
+      return { version: '5', username: user || undefined, password: secret || undefined };
+    case 'http':
+      return { username: user || undefined, password: secret || undefined,
+        path: uri.pathname && uri.pathname !== '/' ? uri.pathname : undefined,
+        tls: text.toLowerCase().startsWith('https://') || security === 'tls' ? tls : undefined };
     default: throw new Error('此节点类型尚不支持连接');
   }
 }
@@ -187,6 +195,8 @@ function clashFields(node: NodeProfile, value: Fields): Fields {
     shadowsocks: 'cipher password plugin plugin-opts udp-over-tcp',
     hysteria2: 'password ports hop-interval up down obfs obfs-password',
     tuic: 'uuid password congestion-controller udp-relay-mode reduce-rtt heartbeat-interval udp-over-stream',
+    socks: 'username password',
+    http: 'username password headers',
   };
   fieldsOnly(value, `name type server port udp tls servername server-name sni skip-cert-verify disable-sni client-fingerprint alpn reality-opts tfo fast-open mptcp ip-version xudp ${connectionKeys[protocol]}`, 'Clash 节点');
   if (protocol === 'shadowsocks') {
@@ -198,6 +208,16 @@ function clashFields(node: NodeProfile, value: Fields): Fields {
       name === 'tls' ? (optionalBool(item) ? ['tls'] : []) : [`${obfs ? (name === 'mode' ? 'obfs' : name === 'host' ? 'obfs-host' : name) : name}=${requiredString(item, '插件选项')}`]);
     return { method: value.cipher, password: value.password, network: value.udp === false ? 'tcp' : undefined,
       udp_over_tcp: optionalBool(value['udp-over-tcp']), ...plugin(pluginName, encoded.length ? encoded.join(';') : undefined) };
+  }
+  if (protocol === 'socks') {
+    return { version: '5', username: optionalString(value.username), password: optionalString(value.password) };
+  }
+  if (protocol === 'http') {
+    const headers = value.headers == null ? undefined : object(value.headers, '请求头');
+    const httpTls: Fields = tlsFields(optionalBool(value.tls) === true,
+      value.servername ?? value['server-name'] ?? value.sni, optionalBool(value['skip-cert-verify']));
+    return { username: optionalString(value.username), password: optionalString(value.password),
+      headers, tls: httpTls.enabled ? httpTls : undefined };
   }
   const network = optionalBool(value.udp) === false ? 'tcp' : undefined;
   const tls: Fields = tlsFields(protocol === 'trojan' || protocol === 'tuic' || protocol === 'hysteria2'
@@ -293,7 +313,8 @@ function validate(value: Fields, protocol: string) {
     requiredString(obfs.password, '混淆密码');
   }
   if (value.server_ports !== undefined) value.server_ports = ports(value.server_ports);
-  for (const key of ['password','flow','packet_encoding','security','hop_interval','congestion_control','udp_relay_mode','heartbeat']) optionalString(value[key]);
+  for (const key of ['password','flow','packet_encoding','security','hop_interval','congestion_control','udp_relay_mode','heartbeat','username','version','path']) optionalString(value[key]);
+  if (value.headers !== undefined) object(value.headers, '请求头');
   for (const key of ['global_padding','authenticated_length','udp_over_tcp','udp_over_stream','zero_rtt_handshake']) optionalBool(value[key]);
   for (const key of ['alter_id','up_mbps','down_mbps']) if (value[key] !== undefined) value[key] = integer(value[key], key);
 }

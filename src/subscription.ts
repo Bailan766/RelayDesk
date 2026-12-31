@@ -8,13 +8,13 @@ export interface NodeProfile {
   revision?: string;
 }
 export interface ImportResult { nodes: NodeProfile[]; warnings: string[]; format: string; policySections?: string[]; mihomo?: Fields }
-const protocols = new Set(['vless', 'vmess', 'trojan', 'ss', 'hysteria2', 'hy2', 'tuic', 'shadowsocks', 'wireguard']);
+const protocols = new Set(['vless', 'vmess', 'trojan', 'ss', 'hysteria2', 'hy2', 'tuic', 'shadowsocks', 'wireguard', 'socks', 'socks5', 'http', 'https']);
 export const decodeSubscriptionText = (value: string) => new TextDecoder('utf-8', { fatal: true }).decode(Uint8Array.from(atob(value.replace(/\s/g, '').replace(/-/g, '+').replace(/_/g, '/')), c => c.charCodeAt(0)));
 const clean = (value: unknown) => typeof value === 'string' ? value : '';
 function node(name: string, protocol: string, server: string, port: unknown, transport = 'tcp', security = 'none'): NodeProfile {
   const n = Number(port); if (!server || !Number.isInteger(n) || n < 1 || n > 65535) throw new Error('节点地址或端口无效');
   const host = server.replace(/^\[([^\]]+)\]$/, '$1');
-  return { id: crypto.randomUUID(), name: name || host, protocol: protocol === 'hy2' ? 'hysteria2' : protocol === 'ss' ? 'shadowsocks' : protocol, server: host, port: n, transport, security };
+  return { id: crypto.randomUUID(), name: name || host, protocol: protocol === 'hy2' ? 'hysteria2' : protocol === 'ss' ? 'shadowsocks' : protocol === 'socks5' ? 'socks' : protocol === 'https' ? 'http' : protocol, server: host, port: n, transport, security };
 }
 function fromUri(line: string): NodeProfile {
   const scheme = line.slice(0, line.indexOf('://')).toLowerCase();
@@ -35,7 +35,7 @@ function fromUri(line: string): NodeProfile {
   const url = new URL(uri);
   const p = url.searchParams;
   const firstHop = (p.get('mport') ?? '').split(/[:,\-]/)[0];
-  return node(decodeURIComponent(url.hash.slice(1)), scheme, url.hostname, url.port || firstHop, p.get('type') || p.get('network') || 'tcp', p.get('security') || (['trojan', 'hy2', 'hysteria2', 'tuic'].includes(scheme) ? 'tls' : 'none'));
+  return node(decodeURIComponent(url.hash.slice(1)), scheme, url.hostname, url.port || firstHop, p.get('type') || p.get('network') || 'tcp', p.get('security') || (['trojan', 'hy2', 'hysteria2', 'tuic', 'https'].includes(scheme) ? 'tls' : 'none'));
 }
 function fromObject(v: Fields, format: 'clash' | 'sing-box'): NodeProfile {
   const protocol = clean(v.type).toLowerCase(); if (!protocols.has(protocol)) throw new Error('不支持的协议');
