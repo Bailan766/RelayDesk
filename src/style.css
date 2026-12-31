@@ -78,7 +78,7 @@
   --border-strong: var(--md-sys-color-outline);
   --text: var(--md-sys-color-on-surface);
   --text-secondary: var(--md-sys-color-on-surface-variant);
-  --text-muted: #86868b;
+  --text-muted: #6e6e73;
   --accent: var(--md-sys-color-primary);
   --accent-hover: #0060c9;
   --accent-soft: var(--md-sys-color-secondary-container);

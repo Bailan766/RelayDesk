@@ -26,6 +26,29 @@ pub struct ExitIpDetail {
     pub region: Option<String>,
     pub city: Option<String>,
     pub isp: Option<String>,
+    /// Purity indicators (#21): "residential" | "mobile" | "hosting" | "unknown".
+    pub ip_kind: String,
+    pub is_proxy: Option<bool>,
+    pub is_hosting: Option<bool>,
+    pub is_mobile: Option<bool>,
+    pub asn_org: Option<String>,
+}
+
+impl ExitIpDetail {
+    fn bare(ip: String) -> Self {
+        Self {
+            ip,
+            country: None,
+            region: None,
+            city: None,
+            isp: None,
+            ip_kind: "unknown".to_owned(),
+            is_proxy: None,
+            is_hosting: None,
+            is_mobile: None,
+            asn_org: None,
+        }
+    }
 }
 
 #[derive(serde::Serialize)]
@@ -47,6 +70,56 @@ pub async fn check_exit_ip_detail(port: u16) -> Result<ExitIpDetail, String> {
         .redirect(reqwest::redirect::Policy::none())
         .build()
         .map_err(|_| "无法初始化出口检查")?;
+    // ip-api carries hosting/mobile/proxy flags used for purity scoring (#21).
+    // Only the exit IP is visible to it, same as the ipwho.is lookup below.
+    if let Ok(response) = client
+        .get("http://ip-api.com/json/?fields=status,country,regionName,city,isp,org,as,proxy,hosting,mobile,query")
+        .send()
+        .await
+    {
+        if response.status().is_success() {
+            if let Ok(bytes) = response.bytes().await {
+                if let Ok(body) = serde_json::from_slice::<Value>(&bytes) {
+                    if body.get("status").and_then(Value::as_str) == Some("success") {
+                        if let Some(ip_str) = body.get("query").and_then(Value::as_str) {
+                            if ip_str.trim().parse::<std::net::IpAddr>().is_ok() {
+                                let text = |key: &str| {
+                                    body.get(key)
+                                        .and_then(Value::as_str)
+                                        .map(str::trim)
+                                        .filter(|v| !v.is_empty())
+                                        .map(str::to_owned)
+                                };
+                                let flag = |key: &str| body.get(key).and_then(Value::as_bool);
+                                let (hosting, mobile) = (flag("hosting"), flag("mobile"));
+                                let ip_kind = if hosting == Some(true) {
+                                    "hosting"
+                                } else if mobile == Some(true) {
+                                    "mobile"
+                                } else if hosting == Some(false) {
+                                    "residential"
+                                } else {
+                                    "unknown"
+                                };
+                                return Ok(ExitIpDetail {
+                                    ip: ip_str.trim().to_owned(),
+                                    country: text("country"),
+                                    region: text("regionName"),
+                                    city: text("city"),
+                                    isp: text("isp"),
+                                    ip_kind: ip_kind.to_owned(),
+                                    is_proxy: flag("proxy"),
+                                    is_hosting: hosting,
+                                    is_mobile: mobile,
+                                    asn_org: text("as").or_else(|| text("org")),
+                                });
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
     if let Ok(response) = client.get("https://ipwho.is/").send().await {
         if response.status().is_success() {
             if let Ok(bytes) = response.bytes().await {
@@ -60,7 +133,6 @@ pub async fn check_exit_ip_detail(port: u16) -> Result<ExitIpDetail, String> {
                                         .map(str::to_owned)
                                 };
                                 return Ok(ExitIpDetail {
-                                    ip: ip_str.trim().to_owned(),
                                     country: non_empty(body.get("country").and_then(Value::as_str)),
                                     region: non_empty(body.get("region").and_then(Value::as_str)),
                                     city: non_empty(body.get("city").and_then(Value::as_str)),
@@ -69,6 +141,12 @@ pub async fn check_exit_ip_detail(port: u16) -> Result<ExitIpDetail, String> {
                                             .and_then(|c| c.get("isp"))
                                             .and_then(Value::as_str),
                                     ),
+                                    asn_org: non_empty(
+                                        body.get("connection")
+                                            .and_then(|c| c.get("org"))
+                                            .and_then(Value::as_str),
+                                    ),
+                                    ..ExitIpDetail::bare(ip_str.trim().to_owned())
                                 });
                             }
                         }
@@ -89,13 +167,7 @@ pub async fn check_exit_ip_detail(port: u16) -> Result<ExitIpDetail, String> {
         .trim()
         .parse()
         .map_err(|_| "出口地址服务返回无效数据")?;
-    Ok(ExitIpDetail {
-        ip: ip.to_string(),
-        country: None,
-        region: None,
-        city: None,
-        isp: None,
-    })
+    Ok(ExitIpDetail::bare(ip.to_string()))
 }
 
 pub async fn check_unlock_service(service: &str, port: u16) -> Result<UnlockResult, String> {

@@ -8,6 +8,11 @@ export type ExitIpDetail = {
   region?: string | null;
   city?: string | null;
   isp?: string | null;
+  ip_kind?: "residential" | "mobile" | "hosting" | "unknown";
+  is_proxy?: boolean | null;
+  is_hosting?: boolean | null;
+  is_mobile?: boolean | null;
+  asn_org?: string | null;
 };
 
 export const nodeHealthLabels = {

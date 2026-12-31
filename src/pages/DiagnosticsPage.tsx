@@ -4,6 +4,7 @@ import { Loader2, Search, Trash2 } from "lucide-react";
 import { WebsiteChecks } from "../WebsiteChecks";
 import { DownloadCheck } from "../DownloadCheck";
 import { UnlockTests } from "../components/UnlockTests";
+import { PurityCheck } from "../components/PurityCheck";
 import { EventLog } from "../EventLog";
 
 type DnsProbeBranch = {
@@ -400,6 +401,7 @@ export function DiagnosticsPage({
       <div className="tab-view" key={diagTab}>
         {diagTab === "checks" && (
           <>
+            <PurityCheck key={`purity-${diagnosticsVersion}`} port={running && !recovering ? port : undefined} disabled={busy} />
             <DownloadCheck key={diagnosticsVersion} port={running && !recovering ? port : undefined} disabled={busy} />
             <WebsiteChecks key={`site-${diagnosticsVersion}`} port={running && !recovering ? port : undefined} disabled={busy} />
             <TunSelfCheckPanel running={running} recovering={recovering} />
